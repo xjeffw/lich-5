@@ -15,12 +15,13 @@ module Lich
         # @param char_name [String] Character name
         # @param game_code [String] Game code
         # @param frontend [String] Frontend identifier (optional for backward compatibility)
+        # @param custom_launch [String, nil, Symbol] Exact custom launch command, or :__unset for legacy matching
         # @return [Boolean] True if operation was successful
-        def self.add_favorite(data_dir, username, char_name, game_code, frontend = nil)
+        def self.add_favorite(data_dir, username, char_name, game_code, frontend = nil, custom_launch = :__unset)
           return false if data_dir.nil? || username.nil? || char_name.nil? || game_code.nil?
 
           begin
-            result = YamlState.add_favorite(data_dir, username, char_name, game_code, frontend)
+            result = Lich::Common::Authentication::EntryStore.add_favorite(data_dir, username, char_name, game_code, frontend, custom_launch)
 
             if result
               frontend_info = frontend ? " (#{frontend})" : ""
@@ -45,12 +46,13 @@ module Lich
         # @param char_name [String] Character name
         # @param game_code [String] Game code
         # @param frontend [String] Frontend identifier (optional for backward compatibility)
+        # @param custom_launch [String, nil, Symbol] Exact custom launch command, or :__unset for legacy matching
         # @return [Boolean] True if operation was successful
-        def self.remove_favorite(data_dir, username, char_name, game_code, frontend = nil)
+        def self.remove_favorite(data_dir, username, char_name, game_code, frontend = nil, custom_launch = :__unset)
           return false if data_dir.nil? || username.nil? || char_name.nil? || game_code.nil?
 
           begin
-            result = YamlState.remove_favorite(data_dir, username, char_name, game_code, frontend)
+            result = Lich::Common::Authentication::EntryStore.remove_favorite(data_dir, username, char_name, game_code, frontend, custom_launch)
 
             if result
               frontend_info = frontend ? " (#{frontend})" : ""
@@ -75,16 +77,17 @@ module Lich
         # @param char_name [String] Character name
         # @param game_code [String] Game code
         # @param frontend [String] Frontend identifier (optional for backward compatibility)
+        # @param custom_launch [String, nil, Symbol] Exact custom launch command, or :__unset for legacy matching
         # @return [Boolean] True if character is now a favorite, false if not
-        def self.toggle_favorite(data_dir, username, char_name, game_code, frontend = nil)
+        def self.toggle_favorite(data_dir, username, char_name, game_code, frontend = nil, custom_launch = :__unset)
           return false if data_dir.nil? || username.nil? || char_name.nil? || game_code.nil?
 
           begin
-            if is_favorite?(data_dir, username, char_name, game_code, frontend)
-              remove_favorite(data_dir, username, char_name, game_code, frontend)
+            if is_favorite?(data_dir, username, char_name, game_code, frontend, custom_launch)
+              remove_favorite(data_dir, username, char_name, game_code, frontend, custom_launch)
               false
             else
-              add_favorite(data_dir, username, char_name, game_code, frontend)
+              add_favorite(data_dir, username, char_name, game_code, frontend, custom_launch)
               true
             end
           rescue StandardError => e
@@ -101,12 +104,13 @@ module Lich
         # @param char_name [String] Character name
         # @param game_code [String] Game code
         # @param frontend [String] Frontend identifier (optional for backward compatibility)
+        # @param custom_launch [String, nil, Symbol] Exact custom launch command, or :__unset for legacy matching
         # @return [Boolean] True if character is a favorite
-        def self.is_favorite?(data_dir, username, char_name, game_code, frontend = nil)
+        def self.is_favorite?(data_dir, username, char_name, game_code, frontend = nil, custom_launch = :__unset)
           return false if data_dir.nil? || username.nil? || char_name.nil? || game_code.nil?
 
           begin
-            YamlState.is_favorite?(data_dir, username, char_name, game_code, frontend)
+            Lich::Common::Authentication::EntryStore.is_favorite?(data_dir, username, char_name, game_code, frontend, custom_launch)
           rescue StandardError => e
             Lich.log "error: Error in FavoritesManager.is_favorite?: #{e.message}"
             false
@@ -122,7 +126,7 @@ module Lich
           return [] if data_dir.nil?
 
           begin
-            YamlState.get_favorites(data_dir)
+            Lich::Common::Authentication::EntryStore.get_favorites(data_dir)
           rescue StandardError => e
             Lich.log "error: Error in FavoritesManager.get_all_favorites: #{e.message}"
             []
@@ -139,7 +143,7 @@ module Lich
           return false if data_dir.nil? || ordered_favorites.nil?
 
           begin
-            result = YamlState.reorder_favorites(data_dir, ordered_favorites)
+            result = Lich::Common::Authentication::EntryStore.reorder_favorites(data_dir, ordered_favorites)
 
             if result
               Lich.log "info: Successfully reordered #{ordered_favorites.length} favorites"
@@ -216,7 +220,7 @@ module Lich
 
           begin
             # Load all entry data to validate against
-            entry_data = YamlState.load_saved_entries(data_dir, false)
+            entry_data = Lich::Common::Authentication::EntryStore.load_saved_entries(data_dir, false)
             favorites = get_all_favorites(data_dir)
 
             cleaned_count = 0
@@ -228,12 +232,20 @@ module Lich
                 entry[:user_id] == favorite[:user_id] &&
                   entry[:char_name] == favorite[:char_name] &&
                   entry[:game_code] == favorite[:game_code] &&
-                  (favorite[:frontend].nil? || entry[:frontend] == favorite[:frontend])
+                  (favorite[:frontend].nil? || entry[:frontend] == favorite[:frontend]) &&
+                  entry[:custom_launch] == favorite[:custom_launch]
               end
 
               unless character_exists
                 # Remove orphaned favorite
-                if remove_favorite(data_dir, favorite[:user_id], favorite[:char_name], favorite[:game_code], favorite[:frontend])
+                if remove_favorite(
+                  data_dir,
+                  favorite[:user_id],
+                  favorite[:char_name],
+                  favorite[:game_code],
+                  favorite[:frontend],
+                  favorite[:custom_launch]
+                )
                   cleaned_count += 1
                   frontend_info = favorite[:frontend] ? " (#{favorite[:frontend]})" : ""
                   Lich.log "info: Removed orphaned favorite: #{favorite[:char_name]} (#{favorite[:game_code]})#{frontend_info} from #{favorite[:user_id]}"
@@ -298,7 +310,7 @@ module Lich
         def self.favorites_available?(data_dir)
           return false if data_dir.nil?
 
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
           File.exist?(yaml_file)
         end
       end

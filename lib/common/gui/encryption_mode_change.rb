@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'yaml_state'
+require_relative '../authentication/entry_store'
 require_relative 'master_password_manager'
 require_relative 'master_password_prompt_ui'
 require_relative 'accessibility'
@@ -20,7 +20,7 @@ module Lich
         # @param on_completion [Proc, nil] Optional callback to call when mode change completes successfully
         # @return [Boolean] true if mode changed successfully, false if cancelled
         def self.show_change_mode_dialog(parent, data_dir, on_completion = nil)
-          yaml_file = YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load current mode
           begin
@@ -165,7 +165,7 @@ module Lich
           content_area.add(warning_label)
 
           # Track mode change result
-          mode_changed = false
+          mode_changed = false # rubocop:disable Lint/UselessAssignment
 
           # Set up response handler
           dialog.signal_connect('response') do |dlg, response|
@@ -217,7 +217,7 @@ module Lich
                   # Validate entering new mode
                   if selected_mode == :enhanced
                     Lich.log "debug: showing password dialog"
-                    new_master_password = MasterPasswordPromptUI.show_dialog
+                    new_master_password = prompt_for_new_master_password(parent)
                     Lich.log "debug: password_nil?=#{new_master_password.nil?}"
                     unless new_master_password
                       Lich.log "debug: password entry cancelled"
@@ -237,8 +237,8 @@ module Lich
                 if validation_passed
                   Lich.log "debug: all validations passed, queuing mode change"
                   Gtk.queue do
-                    Lich.log "debug: in Gtk.queue, calling YamlState.change_encryption_mode"
-                    success = YamlState.change_encryption_mode(
+                    Lich.log "debug: in Gtk.queue, calling Lich::Common::Authentication::EntryStore.change_encryption_mode"
+                    success = Lich::Common::Authentication::EntryStore.change_encryption_mode(
                       data_dir,
                       selected_mode,
                       new_master_password
@@ -246,7 +246,7 @@ module Lich
                     Lich.log "debug: change_encryption_mode returned #{success}"
 
                     if success
-                      mode_changed = true
+                      mode_changed = true # rubocop:disable Lint/UselessAssignment
                       success_dialog = Gtk::MessageDialog.new(
                         parent: parent,
                         flags: :modal,
@@ -358,6 +358,45 @@ module Lich
 
             mutex.synchronize { condition.wait(mutex) }
             result
+          end
+
+          # Asks for the new master password until one is entered that the
+          # keychain can store, or the user cancels. A refused password is
+          # explained in an error dialog before asking again. Runs on the
+          # mode-change thread, not the GTK thread.
+          #
+          # @param parent [Gtk::Window] Parent window for the error dialog
+          # @return [String, nil] the new master password, or nil if cancelled
+          def prompt_for_new_master_password(parent)
+            loop do
+              password = MasterPasswordPromptUI.show_dialog
+              return nil unless password
+
+              too_long = MasterPasswordManager.keychain_length_refusal(password)
+              return password unless too_long
+
+              Lich.log "info: Master password refused: too long for the keychain"
+              show_error_dialog_and_wait(parent, too_long)
+            end
+          end
+
+          # Shows an error dialog on the GTK thread and waits until the user
+          # closes it. For callers off the GTK thread.
+          def show_error_dialog_and_wait(parent, message)
+            closed = false
+            mutex = Mutex.new
+            condition = ConditionVariable.new
+
+            Gtk.queue do
+              show_error_dialog(parent, message)
+            ensure
+              mutex.synchronize do
+                closed = true
+                condition.signal
+              end
+            end
+
+            mutex.synchronize { condition.wait(mutex) until closed }
           end
 
           # Shows error dialog

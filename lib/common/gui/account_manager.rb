@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../frontend'
+
 module Lich
   module Common
     module GUI
@@ -26,7 +28,7 @@ module Lich
         #   - Account created with normalized username (UPCASE)
         #   - Characters added with normalized names (Title case)
         def self.add_or_update_account(data_dir, username, password, characters = [])
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Normalize username to UPCASE for consistent storage
           normalized_username = username.to_s.upcase
@@ -37,7 +39,7 @@ module Lich
                           YAML.load_file(yaml_file)
                         rescue StandardError => e
                           Lich.log "error: Error loading YAML entry file: #{e.message}"
-                          { 'accounts' => {} }
+                          return false
                         end
                       else
                         { 'accounts' => {} }
@@ -58,17 +60,19 @@ module Lich
           end
 
           # Encrypt the password based on encryption mode
-          encrypted_password = Lich::Common::GUI::YamlState.encrypt_password(
+          encrypted_password = Lich::Common::Authentication::EntryStore.encrypt_password(
             password,
             mode: encryption_mode,
             account_name: normalized_username,
             master_password: master_password
           )
 
+          return false if encrypted_password.nil?
+
           # Normalize character data if provided
           normalized_characters = characters.map do |char|
             {
-              'char_name'         => char[:char_name].to_s.strip.split.map(&:capitalize).join(' '),
+              'char_name'         => Lich::Common::Authentication::EntryStore.normalize_character_name(char[:char_name]),
               'game_code'         => char[:game_code],
               'game_name'         => char[:game_name],
               'frontend'          => char[:frontend],
@@ -89,12 +93,13 @@ module Lich
 
               # Add new characters that don't already exist
               characters.each do |new_char|
-                normalized_new_char_name = new_char[:char_name].to_s.capitalize
+                normalized_new_char_name = Lich::Common::Authentication::EntryStore.normalize_character_name(new_char[:char_name])
 
                 # Check if character already exists (by char_name, game_code, frontend, custom_launch)
                 # Including custom_launch allows multiple entries for same character with different launch configurations
+                # Stored names are normalized too: older writes used a different form
                 existing_char = existing_characters.find do |existing|
-                  existing['char_name'] == normalized_new_char_name &&
+                  Lich::Common::Authentication::EntryStore.normalize_character_name(existing['char_name']) == normalized_new_char_name &&
                     existing['game_code'] == new_char[:game_code] &&
                     existing['frontend'] == new_char[:frontend] &&
                     existing['custom_launch'] == new_char[:custom_launch]
@@ -134,7 +139,7 @@ module Lich
         # @param username [String] Account username to remove
         # @return [Boolean] True if operation was successful
         def self.remove_account(data_dir, username)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return false unless File.exist?(yaml_file)
@@ -184,7 +189,7 @@ module Lich
         #   Success: { success: true, message: "Character added successfully" }
         #   Failure: { success: false, message: "Specific reason for failure" }
         def self.add_character(data_dir, username, character_data)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Check if YAML file exists
           unless File.exist?(yaml_file)
@@ -196,7 +201,11 @@ module Lich
 
             # Normalize username to UPCASE for consistent lookup
             normalized_username = username.to_s.upcase
-            normalized_char_name = character_data[:char_name].to_s.capitalize
+            normalized_char_name = Lich::Common::Authentication::EntryStore.normalize_character_name(character_data[:char_name])
+
+            if normalized_char_name.empty?
+              return { success: false, message: "Character name cannot be empty." }
+            end
 
             # Check if account exists
             unless yaml_data['accounts'] && yaml_data['accounts'][normalized_username]
@@ -206,10 +215,10 @@ module Lich
             # Initialize characters array if not present
             yaml_data['accounts'][normalized_username]['characters'] ||= []
 
-            # Check for duplicate character using normalized comparison
+            # Check for duplicate character using normalized comparison (both sides: older writes used a different form)
             # Including custom_launch allows multiple entries for same character with different launch configurations
             existing_character = yaml_data['accounts'][normalized_username]['characters'].find do |char|
-              char['char_name'] == normalized_char_name &&
+              Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']) == normalized_char_name &&
                 char['game_code'] == character_data[:game_code] &&
                 char['frontend'] == character_data[:frontend] &&
                 char['custom_launch'] == character_data[:custom_launch]
@@ -253,9 +262,10 @@ module Lich
         # @param char_name [String] Character name
         # @param game_code [String] Game code
         # @param frontend [String] Frontend identifier (optional for backward compatibility)
+        # @param custom_launch [String, nil, Symbol] Exact custom launch command, or :__unset for legacy matching
         # @return [Boolean] True if operation was successful
-        def self.remove_character(data_dir, username, char_name, game_code, frontend = nil)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+        def self.remove_character(data_dir, username, char_name, game_code, frontend = nil, custom_launch = :__unset)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return false unless File.exist?(yaml_file)
@@ -265,7 +275,7 @@ module Lich
 
             # Normalize username and character name for consistent lookup
             normalized_username = username.to_s.upcase
-            normalized_char_name = char_name.to_s.capitalize
+            normalized_char_name = Lich::Common::Authentication::EntryStore.normalize_character_name(char_name)
 
             # Check if account exists
             return false unless yaml_data['accounts'] &&
@@ -277,14 +287,17 @@ module Lich
             initial_count = characters.size
 
             characters.reject! do |char|
-              matches_basic = char['char_name'] == normalized_char_name && char['game_code'] == game_code
+              # Normalize the stored side too, so records written in an older form stay removable
+              matches_basic = Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']) == normalized_char_name && char['game_code'] == game_code
+              matches_custom_launch = custom_launch == :__unset ||
+                                      char['custom_launch'].to_s.strip == custom_launch.to_s.strip
 
               if frontend.nil?
                 # Backward compatibility: if no frontend specified, match any frontend
-                matches_basic
+                matches_basic && matches_custom_launch
               else
                 # Frontend precision: must match exact frontend
-                matches_basic && char['frontend'] == frontend
+                matches_basic && char['frontend'] == frontend && matches_custom_launch
               end
             end
 
@@ -308,7 +321,7 @@ module Lich
         # @param updates [Hash] Properties to update
         # @return [Boolean] True if operation was successful
         def self.update_character(data_dir, username, char_name, game_code, updates)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return false unless File.exist?(yaml_file)
@@ -338,6 +351,44 @@ module Lich
             Lich.log "error: Error updating character: #{e.message}"
             false
           end
+        end
+
+        # Reassigns exactly one saved entry without changing account credentials,
+        # favorites or per-entry custom launch settings. Rejects stale selections
+        # and duplicate destinations rather than editing a different entry.
+        #
+        # @param data_dir [String] saved entry directory
+        # @param username [String] account name
+        # @param char_name [String] character name
+        # @param game_code [String] game instance
+        # @param old_frontend [String] frontend of the selected entry
+        # @param custom_launch [String, nil] exact selected custom command
+        # @param frontend [String] new configured frontend identifier
+        # @return [Boolean] whether the change was saved
+        def self.update_launch_settings(data_dir, username, char_name, game_code, old_frontend:, custom_launch:, frontend: old_frontend)
+          definition = Frontend.definition_for(frontend)
+          return false if definition.dig(:metadata, :native_launch_only) && !custom_launch.to_s.strip.empty?
+
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
+          return false unless File.exist?(yaml_file)
+
+          yaml_data = YAML.load_file(yaml_file)
+          account = yaml_data.fetch('accounts', {}).find { |name, _| name.casecmp?(username) }&.last
+          candidates = account&.fetch('characters', [])&.select do |character|
+            character['char_name'] == char_name && character['game_code'] == game_code &&
+              character['custom_launch'] == custom_launch
+          end || []
+          selected = candidates.select { |character| character['frontend'] == old_frontend }
+          return false unless selected.one?
+
+          character = selected.first
+          return false if candidates.any? { |other| !other.equal?(character) && Frontend.canonical_name(other['frontend']) == definition[:id] }
+
+          character['frontend'] = definition[:id]
+          write_yaml_with_headers(yaml_file, yaml_data)
+        rescue StandardError => e
+          Lich.log "error: Could not change saved frontend: #{e.class}"
+          false
         end
 
         # Converts authentication response data to character format for storage
@@ -374,7 +425,7 @@ module Lich
         # @param data_dir [String] Directory containing entry data
         # @return [Array] Array of account usernames
         def self.get_accounts(data_dir)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return [] unless File.exist?(yaml_file)
@@ -394,7 +445,7 @@ module Lich
         # @param data_dir [String] Directory containing entry data
         # @return [Hash] Hash of accounts with their characters
         def self.get_all_accounts(data_dir)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return {} unless File.exist?(yaml_file)
@@ -431,7 +482,7 @@ module Lich
         # @param username [String] Account username
         # @return [Array] Array of character data hashes
         def self.get_characters(data_dir, username)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return [] unless File.exist?(yaml_file)
@@ -462,14 +513,14 @@ module Lich
         # @param data_dir [String] Directory containing entry data
         # @return [Array] Array of entry data in legacy format
         def self.to_legacy_format(data_dir)
-          yaml_file = Lich::Common::GUI::YamlState.yaml_file_path(data_dir)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           # Load existing data
           return [] unless File.exist?(yaml_file)
 
           begin
             yaml_data = YAML.load_file(yaml_file)
-            YamlState.convert_yaml_to_legacy_format(yaml_data)
+            Lich::Common::Authentication::EntryStore.convert_yaml_to_legacy_format(yaml_data)
           rescue StandardError => e
             Lich.log "error: Error converting to legacy format: #{e.message}"
             []
@@ -485,15 +536,14 @@ module Lich
         # @param yaml_data [Hash] YAML data structure
         # @return [Boolean] True if write succeeded
         def self.write_yaml_with_headers(yaml_file, yaml_data)
-          # Prepare YAML with password preservation (clones to avoid mutation)
-          prepared_yaml = Lich::Common::GUI::YamlState.prepare_yaml_for_serialization(yaml_data)
-
-          content = "# Lich 5 Login Entries - YAML Format\n"
-          content += "# Generated: #{Time.now}\n"
-          # Use YAML dump with options to prevent multiline formatting of long strings
-          content += YAML.dump(prepared_yaml, permitted_classes: [Symbol])
-
-          Utilities.verified_file_operation(yaml_file, :write, content)
+          Lich::Common::Authentication::EntryStore.write_yaml_file(yaml_file, yaml_data, backup: true)
+          true
+        rescue StandardError => e
+          # Exception messages can contain serialized credentials; log only safe
+          # operation, destination and OS error context.
+          detail = e.is_a?(SystemCallError) ? " (errno=#{e.errno})" : ''
+          Lich.log "error: Could not save account data to #{yaml_file.inspect}: #{e.class}#{detail}"
+          false
         end
         private_class_method :write_yaml_with_headers
       end

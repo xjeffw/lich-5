@@ -3,7 +3,7 @@
 require_relative 'master_password_manager'
 require_relative 'master_password_prompt_ui'
 require_relative 'password_cipher'
-require_relative 'yaml_state'
+require_relative '../authentication/entry_store'
 require_relative 'accessibility'
 
 module Lich
@@ -161,13 +161,19 @@ module Lich
                 next
               end
 
+              too_long = MasterPasswordManager.keychain_length_refusal(new_password)
+              if too_long
+                status_label.set_markup("<span foreground='red'>#{too_long}</span>")
+                next
+              end
+
               if new_password != confirm_password
                 status_label.set_markup("<span foreground='red'>New passwords do not match.</span>")
                 next
               end
 
               # Validate current password
-              yaml_file = YamlState.yaml_file_path(data_dir)
+              yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
               unless File.exist?(yaml_file)
                 status_label.set_markup("<span foreground='red'>No account data found.</span>")
                 next
@@ -256,13 +262,9 @@ module Lich
           # @param new_password [String] New master password
           # @return [Boolean] true if re-encryption successful
           def re_encrypt_all_accounts(yaml_data, data_dir, old_password, new_password)
-            yaml_file = YamlState.yaml_file_path(data_dir)
+            yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
-            # Create backup first
-            backup_file = "#{yaml_file}.backup"
-            FileUtils.cp(yaml_file, backup_file)
-
-            Lich.log "info: Starting master password change, backup created at #{backup_file}"
+            Lich.log "info: Starting master password change"
 
             begin
               # Get all accounts if encryption mode is Enhanced (mode is global, not per-account)
@@ -282,6 +284,7 @@ module Lich
                   mode: :enhanced,
                   master_password: old_password
                 )
+                raise StandardError, "Failed to decrypt account password" if plaintext.nil?
 
                 # Encrypt with new password
                 new_encrypted = PasswordCipher.encrypt(
@@ -289,6 +292,7 @@ module Lich
                   mode: :enhanced,
                   master_password: new_password
                 )
+                raise StandardError, "Failed to encrypt account password" if new_encrypted.nil?
 
                 # Update account
                 account['password'] = new_encrypted
@@ -296,47 +300,21 @@ module Lich
 
               # Create new validation test
               new_validation = MasterPasswordManager.create_validation_test(new_password)
+              raise StandardError, "Failed to create master password validation test" if new_validation.nil?
               yaml_data['master_password_validation_test'] = new_validation
 
-              # Save YAML with password preservation
-              content = YamlState.generate_yaml_content(yaml_data)
-              File.open(yaml_file, 'w', 0600) do |file|
-                file.write(content)
-              end
-
-              # Update keychain
-              unless MasterPasswordManager.store_master_password(new_password)
-                Lich.log "error: Failed to update keychain with new master password"
-                FileUtils.rm(backup_file) if File.exist?(backup_file)
-                restore_from_backup(yaml_file, backup_file)
-                return false
-              end
-
-              # Clean up backup on success
-              FileUtils.rm(backup_file) if File.exist?(backup_file)
+              # Share CLI publication and handled-failure keychain rollback.
+              Lich::Common::Authentication::EntryStore.write_yaml_with_master_password(
+                yaml_file, yaml_data, new_password
+              )
 
               Lich.log "info: Master password changed successfully"
               true
             rescue StandardError => e
               # CRITICAL: Only log e.message, NEVER log password values
               Lich.log "error: Failed to change master password: #{e.message}"
-              Lich.log "warning: Rolling back master password change"
-              restore_from_backup(yaml_file, backup_file)
               false
             end
-          end
-
-          # Restores YAML file from backup
-          #
-          # @param yaml_file [String] Path to main YAML file
-          # @param backup_file [String] Path to backup file
-          # @return [void]
-          def restore_from_backup(yaml_file, backup_file)
-            return unless File.exist?(backup_file)
-
-            FileUtils.cp(backup_file, yaml_file)
-            FileUtils.rm(backup_file)
-            Lich.log "info: Restored from backup"
           end
         end
       end

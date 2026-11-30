@@ -8,8 +8,23 @@ module Lich
           @dialog = dialog
         end
 
+        # A snapshot of the dialog's effects. The XML parser thread writes the
+        # live Hash, and adding a key to a Hash while another thread iterates
+        # it raises in the thread doing the adding: the parser, not the script.
+        # Iterating a copy keeps a script's scan from breaking the parser.
+        #
+        # @return [Hash{String, Integer => Time}] effect name or id => expiry
         def to_h
-          XMLData.dialogs.fetch(@dialog, {})
+          live.dup
+        end
+
+        # The dialog's progress bar id => text. Unlike {#to_h}, two effects
+        # sharing one name keep separate entries here, and the id is the
+        # game's bar id, which is not always a Lich spell number.
+        #
+        # @return [Hash{Integer => String}]
+        def names
+          XMLData.dialog_names.fetch(@dialog, {}).dup
         end
 
         def each()
@@ -18,9 +33,10 @@ module Lich
 
         def expiration(effect)
           if effect.is_a?(Regexp)
-            to_h.find { |k, _v| k.to_s =~ effect }[1] || 0
+            (to_h.find { |k, _v| k.to_s =~ effect } || [nil, 0])[1]
           else
-            to_h.fetch(effect, 0)
+            # a single lookup does not iterate, so it can read the live Hash
+            live.fetch(effect, 0)
           end
         end
 
@@ -34,6 +50,13 @@ module Lich
           else
             expiration(effect)
           end
+        end
+
+        private
+
+        # The parser's own Hash for this dialog. Never iterate it; see {#to_h}.
+        def live
+          XMLData.dialogs.fetch(@dialog, {})
         end
       end
 
@@ -53,15 +76,18 @@ module Lich
           title = titles.shift
           id_effects = effect.to_h.select { |k, _v| k.is_a?(Integer) }
           text_effects = effect.to_h.reject { |k, _v| k.is_a?(Integer) }
-          if id_effects.length != text_effects.length
-            # has spell names disabled
-            text_effects = id_effects
-          end
+          # The parser records each bar's text by id. Failing that, names and
+          # ids pair up by position only when every effect has its own name:
+          # spell names disabled leaves no names, and two effects sharing a
+          # name (two Sword Hymns) share one name key. Then the spell list is
+          # the last resort, and the bar id is not always a spell number.
+          names = effect.names
+          positional = id_effects.length == text_effects.length ? text_effects.keys : []
           if id_effects.length == 0
             effect_out.add_row ["", title, "No #{title.downcase} found!", ""]
           else
-            id_effects.each { |sn, end_time|
-              stext = text_effects.shift[0]
+            id_effects.each_with_index { |(sn, end_time), i|
+              stext = names[sn] || positional[i] || Spell[sn]&.name || sn.to_s
               duration = ((end_time - Time.now) / 60.to_f)
               if duration < 0
                 next
@@ -70,7 +96,7 @@ module Lich
               else
                 duration = duration.as_time
               end
-              if Spell[sn].circlename && circle != Spell[sn].circlename && title == 'Spells'
+              if Spell[sn]&.circlename && circle != Spell[sn].circlename && title == 'Spells'
                 circle = Spell[sn].circlename
               end
               effect_out.add_row [sn, title, stext, duration]

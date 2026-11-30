@@ -27,6 +27,7 @@
 
 require "ostruct"
 
+require_relative('./psms/technique.rb')
 require_relative('./psms/armor.rb')
 require_relative('./psms/cman.rb')
 require_relative('./psms/feat.rb')
@@ -34,6 +35,7 @@ require_relative('./psms/shield.rb')
 require_relative('./psms/weapon.rb')
 require_relative('./psms/warcry.rb')
 require_relative('./psms/ascension.rb')
+require_relative('./psms/qstrike.rb')
 
 module Lich
   module Gemstone
@@ -66,7 +68,8 @@ module Lich
       #   PSMS.find_name("feint", "CMan")
       #   # => { long_name: "combat_feint", short_name: "feint", cost: 10 }
       def self.find_name(name, type)
-        name = self.name_normal(name)
+        # squeeze: "Elemental Lore - Air" normalizes to elemental_lore___air
+        name = self.name_normal(name).squeeze("_")
         Object.const_get("Lich::Gemstone::#{type}").method("#{type.downcase}_lookups").call
               .find { |h| h[:long_name].eql?(name) || h[:short_name].eql?(name) }
       end
@@ -100,48 +103,100 @@ module Lich
       def self.assess(name, type, costcheck = false, forcert_count: 0)
         return false unless forcert_count <= max_forcert_count
         name = self.name_normal(name)
-        seek_psm = self.find_name(name, type)
-        # this logs then raises an exception to stop (kill) the offending script
-        if seek_psm.nil?
-          Lich.log("error: PSMS request: #{$!}\n\t")
-          raise ArgumentError, "Aborting script - The referenced #{type} skill #{name} is invalid.\r\nCheck your PSM category (Armor, CMan, Feat, Shield, Warcry, Weapon) and your spelling of #{name}.", (caller.find { |call| call =~ /^#{Script.current.name}/ })
-        end
-        # otherwise process request
-        case costcheck
-        when true
-          base_cost = seek_psm[:cost]
-          base_cost.each do |cost_type, cost_amount|
-            if forcert_count > 0
-              return false unless (cost_amount + (cost_amount * ((25 + (10.0 * forcert_count)) / 100))).truncate < XMLData.public_send(cost_type)
-            else
-              return false unless cost_amount < XMLData.public_send(cost_type)
-            end
-          end
-          return true
+        seek_psm = self.find_name(name, type) || invalid_technique!(name, type)
+        if costcheck
+          category = Object.const_get("Lich::Gemstone::#{type}")
+          cost_affordable?(category.respond_to?(:cost) ? category.cost(name) : seek_psm[:cost], forcert_count: forcert_count)
         else
           Infomon.get("#{type.downcase}.#{seek_psm[:short_name]}")
         end
       end
 
+      # Logs and raises for a technique name that is not in its category, which
+      # stops (kills) the offending script.
+      #
+      # @param name [String] the normalized technique name
+      # @param type [String] the category ("CMan", "Shield", ...)
+      # @raise [ArgumentError] always
+      def self.invalid_technique!(name, type)
+        Lich.log("error: PSMS request: invalid #{type} skill #{name}\n\t")
+        raise ArgumentError, "Aborting script - The referenced #{type} skill #{name} is invalid.\r\nCheck your PSM category (Armor, CMan, Feat, Shield, Warcry, Weapon) and your spelling of #{name}.", (caller.find { |call| call =~ /^#{Script.current.name}/ })
+      end
+
+      # Whether current stamina (or other resource) covers a cost, with the
+      # FORCERT surcharge of 25% plus 10% per FORCERT when any are used.
+      #
+      # @param cost [Hash] e.g. { stamina: 20 }, keyed by XMLData resource
+      # @param forcert_count [Integer] FORCERTs used, including this one
+      # @return [Boolean]
+      def self.cost_affordable?(cost, forcert_count: 0)
+        return false unless forcert_count <= max_forcert_count
+
+        cost.all? do |cost_type, cost_amount|
+          cost_amount = (cost_amount + (cost_amount * ((25 + (10.0 * forcert_count)) / 100))).truncate if forcert_count > 0
+          cost_amount < XMLData.public_send(cost_type)
+        end
+      end
+
       # Determines if a given PSM skill is available for use (not in cooldown, and not overexerted).
       #
-      # This method checks if the skill is not listed in the cooldowns or debuffs (specifically "Overexerted").
-      # It uses the `Lich::Util.normalize_lookup` method to check for the skill's presence in these lists.
-      #
       # @param name [String] The name of the PSM skill to check.
+      # @param ignore_cooldown [Boolean] Skip the cooldown check (default: false)
       # @return [Boolean] True if the skill is available (not in cooldown or overexerted), false otherwise.
       #
       # @example Check if a combat maneuver is available
-      #   PSMS.available?("bullrush")
+      #   PSMS.available?("bull_rush")
       #   # => true (if not in cooldown or overexerted)
-      #
-      # @example Check if a shield technique is available
-      #   PSMS.available?("bulwark")
-      #   # => false (if in cooldown or overexerted)
       def self.available?(name, ignore_cooldown = false)
-        return false if Lich::Util.normalize_lookup('Debuffs', 'Overexerted')
-        return false if Lich::Util.normalize_lookup('Cooldowns', name) unless ignore_cooldown
+        return false if effect_active?(Effects::Debuffs, 'Overexerted')
+        return false if !ignore_cooldown && effect_active?(Effects::Cooldowns, name)
         return true
+      end
+
+      # Whether an unexpired effect is listed in an Effects registry. A String
+      # matches regardless of case, colons and apostrophes, a space and an underscore alike
+      # ("seanettes_shout" matches "Seanette's Shout"); a Regexp matches any entry;
+      # an Integer matches an effect id. The game's parser lists each effect
+      # under both its name and its Integer id, so keys are compared as text.
+      #
+      # @param registry [Effects::Registry] Effects::Buffs, Effects::Cooldowns, ...
+      # @param effect [String, Symbol, Integer, Regexp] the effect name, id or pattern
+      # @return [Boolean]
+      def self.effect_active?(registry, effect)
+        now = Time.now.to_f
+        wanted = effect.is_a?(Regexp) ? effect : name_normal(effect.to_s)
+        # Iterate a snapshot: to_h is the parser's live Hash, which the game
+        # thread clears and refills; adding a key mid-iteration raises in the parser.
+        registry.to_h.dup.any? do |key, expiry|
+          next false unless expiry.to_f > now
+
+          wanted.is_a?(Regexp) ? wanted.match?(key.to_s) : name_normal(key.to_s) == wanted
+        end
+      end
+
+      # Whether a technique target names a single creature or character, as
+      # opposed to none (the character, or the room) or ALL.
+      #
+      # @param target [String, Integer, GameObj, nil]
+      # @return [Boolean]
+      def self.single_target?(target)
+        return true if target.is_a?(GameObj) || target.is_a?(Integer)
+
+        !target.to_s.strip.empty? && !target.to_s.strip.casecmp?('all')
+      end
+
+      # Whether MSTRIKE can be used right now: enough Multi Opponent Combat
+      # training (5 ranks open, 30 focused), not overexerted, and enough stamina
+      # for its cost while it is in recovery.
+      #
+      # @param focused [Boolean] a focused (single target) strike, else open
+      # @return [Boolean]
+      def self.mstrike_available?(focused: false)
+        return false if Skills.multi_opponent_combat < (focused ? 30 : 5)
+        return false if effect_active?(Effects::Debuffs, 'Overexerted')
+
+        cost = QStrike.mstrike_cost(focused: focused)
+        cost.zero? || cost_affordable?({ stamina: cost })
       end
 
       # Determines whether the character is eligible to perform the given number of forced roundtime (forcert) rounds.
@@ -163,10 +218,10 @@ module Lich
       # allowed based on the character's Multi-Opponent Combat (MOC) training.
       #
       # The number of forcert rounds scales with ranks in MOC as follows:
-      #   - 0–9 ranks:     0 forcert rounds
-      #   - 10–34 ranks:   1 forcert round
-      #   - 35–74 ranks:   2 forcert rounds
-      #   - 75–124 ranks:  3 forcert rounds
+      #   - 0-9 ranks:     0 forcert rounds
+      #   - 10-34 ranks:   1 forcert round
+      #   - 35-74 ranks:   2 forcert rounds
+      #   - 75-124 ranks:  3 forcert rounds
       #   - 125+ ranks:    4 forcert rounds
       #
       # @return [Integer] The maximum number of forcert rounds the character can perform.
@@ -214,7 +269,83 @@ module Lich
         /^But your hands are full\!$/,
         /^You are still stunned\.$/,
         /^You lack the momentum to attempt another skill\.$/,
+        /^You can't reach .+!$/,
+        / attempting to .+ would be a rather awkward proposition\.$/,
       )
+
+      # The command a technique is sent with, as each category's +use+ sends
+      # it: the verb, the technique's usage word, an optional target, and
+      # FORCERT. Exposed so a script that sends and confirms on its own
+      # terms (an engine with its own roundtime and timeout discipline)
+      # still gets the exact command +use+ would send.
+      #
+      # @param verb [String, nil] "cman", "shield", ... or nil for a bare command (FEAT GUARD)
+      # @param usage [String] the technique's usage word
+      # @param target [String, Integer, GameObj] a GameObj or id is sent as #id; a String as given
+      # @param forcert_count [Integer] more than 0 appends FORCERT
+      # @return [String]
+      #
+      # @example
+      #   PSMS.command("cman", "bullrush", GameObj.targets.first)  # => "cman bullrush #12345"
+      def self.command(verb, usage, target = "", forcert_count: 0)
+        cmd = verb.nil? || verb.to_s.empty? ? usage.to_s : "#{verb} #{usage}"
+        if target.is_a?(GameObj)
+          cmd += " ##{target.id}"
+        elsif target.is_a?(Integer)
+          cmd += " ##{target}"
+        elsif target.to_s != ""
+          cmd += " #{target}"
+        end
+        cmd += " forcert" if forcert_count > 0
+        cmd
+      end
+
+      # Every line that answers a technique command: the shared failures, the
+      # "X what?" and cooldown refusals for this technique, its own result
+      # messaging, and any extra patterns. This is the regex each category's
+      # +use+ waits on, so a caller confirming the command itself matches the
+      # same lines +use+ would.
+      #
+      # @param name [String] the technique name as the caller gave it
+      # @param patterns [Array<Regexp, nil>] the technique's result regex and friends; nils are skipped
+      # @param results_of_interest [Regexp, nil] extra lines the caller wants to see
+      # @return [Regexp]
+      def self.results_regex(name, *patterns, results_of_interest: nil)
+        parts = [FAILURES_REGEXES, /^#{name} what\?$/i, /^#{name} is still in cooldown\./i]
+        parts.concat(patterns.compact)
+        parts << results_of_interest if results_of_interest.is_a?(Regexp)
+        Regexp.union(*parts)
+      end
+
+      # The roundtime line most techniques answer with.
+      ROUNDTIME_REGEX = /^Roundtime: [0-9]+ sec\.$/
+
+      # The lines that end "You don't seem to be able to move to do that."
+      RECOVERED_REGEX = /^(?:You regain control of your senses!|The restricting force that envelops you dissolves away\.)$/
+
+      # Sends a technique command and waits for its answer. dothistimeout
+      # itself waits out and re-sends after "...wait N seconds." (roundtime the
+      # client had not seen yet), so {PSMS.results_regex} leaves that line out.
+      # After "You don't seem to be able to move to do that." the command is
+      # sent once more, and only if the character regains control within 10s
+      # (either {RECOVERED_REGEX} line).
+      #
+      # @param usage_cmd [String] the command, e.g. from {PSMS.command}
+      # @param results_regex [Regexp] the lines that answer it, e.g. from {PSMS.results_regex}
+      # @param timeout [Numeric] seconds to wait for an answer
+      # @return [String, nil] the answering line, or nil on timeout
+      def self.dispatch(usage_cmd, results_regex, timeout: 5)
+        usage_result = dothistimeout(usage_cmd, timeout, results_regex)
+        return usage_result unless usage_result == "You don't seem to be able to move to do that."
+
+        recovered = false
+        100.times do
+          break if (recovered = clear.any? { |line| line =~ RECOVERED_REGEX })
+
+          sleep 0.1
+        end
+        recovered ? dothistimeout(usage_cmd, timeout, results_regex) : usage_result
+      end
     end
   end
 end

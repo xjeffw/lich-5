@@ -1,4 +1,5 @@
 require 'time'
+require_relative 'common/sqlite_connection'
 module Lich
   # --- Minimal DB maintenance helpers (simple + safe) ---
   # Stores last maintenance timestamp and summary in lich_settings.
@@ -113,18 +114,22 @@ module Lich
   @@last_warn_deprecated = 0
   @@deprecated_log       = []
 
-  @@db_mutex             ||= Mutex.new
+  @@db_mutex ||= Mutex.new
+  @display_settings_mutex ||= Mutex.new
+
+  # Display caches are reset on reload, like the former individual fields.
+  @display_settings_cache = {}
+  @display_read_retry_at = nil
+  @display_uid_retry_at = nil
 
   # settings
-  @@display_lichid       = nil # boolean
-  @@display_uid          = nil # boolean
-  @@display_exits        = nil # boolean
-  @@display_stringprocs  = nil # boolean
-  @@hide_uid_flag        = nil # boolean
+  @@keep_fe_string       = nil # boolean
   @@track_autosort_state = nil # boolean
   @@track_dark_mode      = nil # boolean
   @@track_layout_state   = nil # boolean
-  @@debug_messaging      = nil # boolean
+  @@track_persistent_launcher_mode = nil # boolean
+  @@debug_messaging = nil # boolean
+  @@max_debug_logs  = nil # integer
 
   def self.db_mutex
     @@db_mutex
@@ -157,16 +162,25 @@ module Lich
   end
 
   def Lich.seek(fe)
-    if fe =~ /wizard/
-      return $wiz_fe_loc
-    elsif fe =~ /stormfront/
-      return $sf_fe_loc
+    if defined?(Lich::Common::FrontendLocator)
+      return Lich::Common::FrontendLocator.compatibility_location(fe)
     end
-    pp "Landed in get_simu_launcher method"
+
+    return $wiz_fe_loc if fe =~ /wizard/
+    return $sf_fe_loc if fe =~ /stormfront/
+
+    nil
   end
 
+  # WARNING: do not call Lich.db.transaction { } (or run BEGIN/COMMIT by hand
+  # on Lich.db) without handling a failed or interrupted COMMIT. If the thread
+  # is killed while COMMIT waits for the lock, the transaction stays open on
+  # this shared connection and holds the write lock until Lich exits. Nothing
+  # calls Lich.db.transaction today. Databases opened with
+  # Lich.open_sequel_sqlite roll back a failed or interrupted COMMIT; see
+  # SQLiteBusyWait::Transactions.
   def Lich.db
-    @@lich_db ||= SQLite3::Database.new("#{DATA_DIR}/lich.db3")
+    @@lich_db ||= open_sqlite_db("#{DATA_DIR}/lich.db3")
   end
 
   def Lich.init_db
@@ -175,6 +189,30 @@ module Lich
       Lich.db.execute("CREATE TABLE IF NOT EXISTS script_auto_settings (script TEXT NOT NULL, scope TEXT, hash BLOB, PRIMARY KEY(script, scope));")
       Lich.db.execute("CREATE TABLE IF NOT EXISTS lich_settings (name TEXT NOT NULL, value TEXT, PRIMARY KEY(name));")
       Lich.db.execute("CREATE TABLE IF NOT EXISTS uservars (scope TEXT NOT NULL, hash BLOB, PRIMARY KEY(scope));")
+      # Session summary reporting table for process-level heartbeat metadata.
+      # This schema is initialized with the rest of core DB setup to avoid
+      # runtime DDL lock contention on first adapter access.
+      Lich.db.execute("CREATE TABLE IF NOT EXISTS session_summary_state (pid INTEGER PRIMARY KEY, session_name TEXT, role TEXT, state TEXT, frontend TEXT, game_code TEXT, hidden INTEGER DEFAULT 0, started_at INTEGER, last_heartbeat_at INTEGER, os_seen_at INTEGER, os_seen INTEGER, os_name INTEGER, last_utilization_at INTEGER, metadata_json TEXT);")
+      Lich.db.execute("CREATE INDEX IF NOT EXISTS idx_session_summary_state_session_name ON session_summary_state(session_name);")
+      Lich.db.execute("CREATE INDEX IF NOT EXISTS idx_session_summary_state_heartbeat ON session_summary_state(last_heartbeat_at);")
+      # Backward-compatible migration guards:
+      # In dev/test transitions, older local tables may be missing newer columns.
+      # We keep these ALTER blocks idempotent by tolerating duplicate-column errors.
+      begin
+        Lich.db.execute("ALTER TABLE session_summary_state ADD COLUMN os_seen_at INTEGER;")
+      rescue SQLite3::SQLException => e
+        raise unless e.message.include?('duplicate column name')
+      end
+      begin
+        Lich.db.execute("ALTER TABLE session_summary_state ADD COLUMN os_seen INTEGER;")
+      rescue SQLite3::SQLException => e
+        raise unless e.message.include?('duplicate column name')
+      end
+      begin
+        Lich.db.execute("ALTER TABLE session_summary_state ADD COLUMN os_name INTEGER;")
+      rescue SQLite3::SQLException => e
+        raise unless e.message.include?('duplicate column name')
+      end
       if (RUBY_VERSION =~ /^2\.[012]\./)
         Lich.db.execute("CREATE TABLE IF NOT EXISTS trusted_scripts (name TEXT NOT NULL);")
       end
@@ -188,9 +226,9 @@ module Lich
 
   def Lich.class_variable_get(*_a); nil; end
 
-  def Lich.class_eval(*_a);         nil; end
+  def Lich.class_eval(*_a); nil; end
 
-  def Lich.module_eval(*_a);        nil; end
+  def Lich.module_eval(*_a); nil; end
 
   def Lich.log(msg)
     $stderr.puts "#{Time.now.strftime("%Y-%m-%d %H:%M:%S")}: #{msg}"
@@ -211,6 +249,7 @@ module Lich
   end
 
   def Lich.msgbox(args)
+    args = { message: args.to_s } unless args.is_a?(Hash)
     if defined?(Win32)
       if args[:buttons] == :ok_cancel
         buttons = Win32::MB_OKCANCEL
@@ -243,36 +282,37 @@ module Lich
       end
     elsif defined?(Gtk)
       if args[:buttons] == :ok_cancel
-        buttons = Gtk::MessageDialog::BUTTONS_OK_CANCEL
+        buttons = :ok_cancel
       elsif args[:buttons] == :yes_no
-        buttons = Gtk::MessageDialog::BUTTONS_YES_NO
+        buttons = :yes_no
       else
-        buttons = Gtk::MessageDialog::BUTTONS_OK
+        buttons = :ok
       end
       if args[:icon] == :error
-        type = Gtk::MessageDialog::ERROR
+        type = :error
       elsif args[:icon] == :question
-        type = Gtk::MessageDialog::QUESTION
+        type = :question
       elsif args[:icon] == :warning
-        type = Gtk::MessageDialog::WARNING
+        type = :warning
       else
-        type = Gtk::MessageDialog::INFO
+        type = :info
       end
-      dialog = Gtk::MessageDialog.new(nil, Gtk::Dialog::MODAL, type, buttons, args[:message])
+      dialog = Gtk::MessageDialog.new(parent: nil, flags: :modal, type: type, buttons: buttons, message: args[:message])
       args[:title] ||= "Lich v#{LICH_VERSION}"
       dialog.title = args[:title]
-      response = nil
-      dialog.run { |d_r|
-        response = d_r
+      begin
+        # GTK3 returns the response; it does not yield to a block passed to run.
+        response = dialog.run
+      ensure
         dialog.destroy
-      }
-      if response == Gtk::Dialog::RESPONSE_OK
+      end
+      if response == Gtk::ResponseType::OK
         return :ok
-      elsif response == Gtk::Dialog::RESPONSE_CANCEL
+      elsif response == Gtk::ResponseType::CANCEL
         return :cancel
-      elsif response == Gtk::Dialog::RESPONSE_YES
+      elsif response == Gtk::ResponseType::YES
         return :yes
-      elsif response == Gtk::Dialog::RESPONSE_NO
+      elsif response == Gtk::ResponseType::NO
         return :no
       else
         return nil
@@ -558,7 +598,7 @@ module Lich
       end
       if hosts_path
         windir = (ENV['windir'] || ENV['SYSTEMROOT'] || 'c:\windows')
-        hosts_path.gsub('%SystemRoot%', windir)
+        hosts_path = hosts_path.gsub(/%SystemRoot%/i, windir)
         hosts_file = "#{hosts_path}\\hosts"
         if File.exist?(hosts_file)
           return (@@hosts_file = hosts_file)
@@ -739,48 +779,205 @@ module Lich
     end
   end
 
-  def Lich.display_lichid
-    if @@display_lichid.nil?
-      begin
-        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='display_lichid';")
-      rescue SQLite3::BusyException
-        sleep 0.1
-        retry
-      end
-      val = (XMLData.game =~ /^GS/ ? true : false) if val.nil? and XMLData.game != ""; # default false if DR, otherwise default true
-      @@display_lichid = (val.to_s =~ /on|true|yes/ ? true : false) if !val.nil?;
-    end
-    return @@display_lichid
+  # Shared Lich.db uses a Ruby busy handler that releases the GVL while
+  # waiting (5000 ms per attempt by default). The calling thread still waits.
+  # Two attempts plus one 100 ms pause bound each operation's default lock
+  # waiting to about 10.1 seconds plus execution overhead. Failed writes raise;
+  # hot-path reads use an uncached default unless a command requests strict reads.
+  DISPLAY_SETTINGS_MAX_ATTEMPTS = 2
+  DISPLAY_SETTINGS_RETRY_DELAY = 0.1
+  DISPLAY_SETTINGS_RETRY_COOLDOWN = 30.0
+
+  # Commands and one-shot startup actions must not act on a busy-read default.
+  # Nested callers retain the outer strict scope, even when a read raises.
+  # @yield reads display settings through their public accessors
+  # @return [Object] the block result
+  def self.with_strict_display_reads
+    previous = Thread.current[:lich_strict_display_reads]
+    Thread.current[:lich_strict_display_reads] = true
+    yield
+  ensure
+    Thread.current[:lich_strict_display_reads] = previous
   end
 
-  def Lich.display_lichid=(val)
-    @@display_lichid = (val.to_s =~ /on|true|yes/ ? true : false)
+  def self.display_read_cooling_down?
+    retry_at = @display_read_retry_at
+    !Thread.current[:lich_strict_display_reads] && retry_at &&
+      Process.clock_gettime(Process::CLOCK_MONOTONIC) < retry_at
+  end
+
+  # Retries one display-setting read or write after transient contention.
+  # @yield performs one DB operation
+  # @return [Object] the operation's result
+  # @raise [SQLite3::BusyException] when the final attempt remains busy
+  def self.with_display_settings_retry
+    attempts = 0
     begin
-      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('display_lichid',?);", [@@display_lichid.to_s.encode('UTF-8')])
+      attempts += 1
+      yield
     rescue SQLite3::BusyException
-      sleep 0.1
+      raise if attempts >= DISPLAY_SETTINGS_MAX_ATTEMPTS
+
+      sleep DISPLAY_SETTINGS_RETRY_DELAY
       retry
     end
   end
 
+  # Loads and normalizes an unresolved display value under the same lock as
+  # writes, so a concurrent cold read cannot overwrite a successful update.
+  # @param name [Symbol] the internal display setting name
+  # @yieldparam value [String, nil] the stored value, or nil for no row
+  # @return [Boolean, String, nil] cached value, or an uncached default while busy
+  def self.read_display_setting(name)
+    # Warm rendering reads may use the last published value during a write.
+    cached = @display_settings_cache[name]
+    return cached unless cached.nil?
+    return yield(nil) if display_read_cooling_down?
+
+    @display_settings_mutex.synchronize do
+      cached = @display_settings_cache[name]
+      return cached unless cached.nil?
+      return yield(nil) if display_read_cooling_down?
+
+      stored = begin
+        with_display_settings_retry do
+          Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='#{name}';")
+        end
+      rescue SQLite3::BusyException
+        raise if Thread.current[:lich_strict_display_reads]
+
+        # A rendering/hook read must not remove the hook or abort the parser.
+        # Share the cooldown across cold settings in this render/session.
+        # Defaults remain uncached, so expiry can load the saved choice.
+        @display_read_retry_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DISPLAY_SETTINGS_RETRY_COOLDOWN
+        return yield(nil)
+      end
+      @display_settings_cache[name] = yield(stored)
+    end
+  end
+
+  # Persists first, then publishes the cache while still holding the display
+  # lock. Competing writes therefore leave the cache at the last saved value.
+  # Defer raised exceptions through publication. A thread kill invalidates an
+  # unfinished publication so the next read reloads the saved value. Explicit
+  # writes propagate synchronous DB failures and retain the previous cache.
+  # @param name [Symbol] the internal display setting name
+  # @param value [Boolean, String] the normalized value to save
+  # @param automatic [Boolean] cooldown and log optional subtitle UID writes
+  # @return [Boolean, String, nil] saved value, or nil for a skipped automatic write
+  def self.write_display_setting(name, value, automatic: false)
+    @display_settings_mutex.synchronize do
+      publication_pending = false
+      if automatic
+        return if @display_settings_cache[name] == true
+        return if @display_uid_retry_at && Process.clock_gettime(Process::CLOCK_MONOTONIC) < @display_uid_retry_at
+      end
+
+      Thread.handle_interrupt(Exception => :never) do
+        publication_pending = true
+        with_display_settings_retry do
+          Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('#{name}',?);",
+                          [value.to_s.encode('UTF-8')])
+        end
+        @display_settings_cache[name] = value
+        publication_pending = false
+        @display_read_retry_at = nil
+        @display_uid_retry_at = nil if name == :display_uid
+        value
+      end
+    rescue SQLite3::Exception => e
+      publication_pending = false
+      raise unless automatic
+
+      # Optional subtitle persistence must not abort parsing or retry every room.
+      # Retain the prior value; the next numbered subtitle after expiry retries.
+      @display_uid_retry_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DISPLAY_SETTINGS_RETRY_COOLDOWN
+      Lich.log "warning: could not persist automatic display_uid: #{e.message}"
+      nil
+    ensure
+      if publication_pending
+        @display_settings_cache.delete(name)
+        @display_read_retry_at = nil
+      end
+    end
+  end
+  private_class_method :with_display_settings_retry, :read_display_setting, :write_display_setting,
+                       :display_read_cooling_down?
+
+  # Explicit setters bypass this cooldown and clear it after a successful save.
+  def self.enable_display_uid_automatically
+    write_display_setting(:display_uid, true, automatic: true)
+  end
+
+  def Lich.display_lichid
+    read_display_setting(:display_lichid) do |val|
+      val = (XMLData.game =~ /^GS/ ? true : false) if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
+    end
+  end
+
+  def Lich.display_lichid=(val)
+    write_display_setting(:display_lichid, val.to_s.match?(/on|true|yes/))
+  end
+
   def Lich.hide_uid_flag
-    if @@hide_uid_flag.nil?
+    read_display_setting(:hide_uid_flag) do |val|
+      val = false if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
+    end
+  end
+
+  def Lich.hide_uid_flag=(val)
+    write_display_setting(:hide_uid_flag, val.to_s.match?(/on|true|yes/))
+  end
+
+  # Whether the client gets the character's room view without its
+  # description while DragonRealms' FLAG DESCRIPTION is OFF (";display
+  # descflag"). Works around the Saga-identity stream ignoring the flag; see
+  # Lich::Common::RoomDescriptionFilter. Off by default.
+  # @return [Boolean, nil] nil until a game is identified and no value is stored
+  def Lich.follow_description_flag
+    read_display_setting(:follow_description_flag) do |val|
+      val = false if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
+    end
+  end
+
+  # Sets and persists the room description filter toggle.
+  # @param val [Boolean, String] truthy values are any of on/true/yes
+  def Lich.follow_description_flag=(val)
+    write_display_setting(:follow_description_flag, val.to_s.match?(/on|true|yes/))
+  end
+
+  # Whether Lich's proxy forwards a front end's own /FE: handshake instead of
+  # replacing it with Lich's client string (Frontend.proxy_handshake). The
+  # kill switch for that replacement; the --keep-fe-string flag does the same
+  # for one launch. Persisted in the lich_settings table, shared across
+  # characters, read at the handshake. Default false, also when the read fails.
+  # @return [Boolean]
+  def Lich.keep_fe_string
+    if @@keep_fe_string.nil?
       begin
-        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='hide_uid_flag';")
+        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='keep_fe_string';")
       rescue SQLite3::BusyException
         sleep 0.1
         retry
       end
-      val = false if val.nil? and XMLData.game != ""; # default false
-      @@hide_uid_flag = (val.to_s =~ /on|true|yes/ ? true : false) if !val.nil?;
+      @@keep_fe_string = val.to_s.strip.match?(/\A(?:on|true|yes)\z/i)
     end
-    return @@hide_uid_flag
+    @@keep_fe_string
+  rescue StandardError => e
+    # Read on the login path: a settings failure must not stop the handshake.
+    Lich.log "warning: could not read keep_fe_string, replacing the client string: #{e}"
+    false
   end
 
-  def Lich.hide_uid_flag=(val)
-    @@hide_uid_flag = (val.to_s =~ /on|true|yes/ ? true : false)
+  # Sets and persists the handshake kill switch; takes effect at the next login.
+  # @param val [Boolean, String] true, or any of on/true/yes
+  def Lich.keep_fe_string=(val)
+    @@keep_fe_string = val.to_s.strip.match?(/\A(?:on|true|yes)\z/i)
     begin
-      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('hide_uid_flag',?);", [@@hide_uid_flag.to_s.encode('UTF-8')])
+      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('keep_fe_string',?);", [@@keep_fe_string.to_s.encode('UTF-8')])
     rescue SQLite3::BusyException
       sleep 0.1
       retry
@@ -807,75 +1004,147 @@ module Lich
   end
 
   def Lich.display_uid
-    if @@display_uid.nil?
-      begin
-        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='display_uid';")
-      rescue SQLite3::BusyException
-        sleep 0.1
-        retry
-      end
-      val = (XMLData.game =~ /^GS/ ? true : false) if val.nil? and XMLData.game != ""; # default false if DR, otherwise default true
-      @@display_uid = (val.to_s =~ /on|true|yes/ ? true : false) if !val.nil?;
+    read_display_setting(:display_uid) do |val|
+      val = (XMLData.game =~ /^GS/ ? true : false) if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
     end
-    return @@display_uid
   end
 
   def Lich.display_uid=(val)
-    @@display_uid = (val.to_s =~ /on|true|yes/ ? true : false)
-    begin
-      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('display_uid',?);", [@@display_uid.to_s.encode('UTF-8')])
-    rescue SQLite3::BusyException
-      sleep 0.1
-      retry
+    write_display_setting(:display_uid, val.to_s.match?(/on|true|yes/))
+  end
+
+  # The valid values for Lich.display_roomid_location.
+  ROOMID_LOCATIONS = %w[title line both].freeze
+
+  # Where DragonRealms renders the optional room id / UID chosen via ;display lichid and
+  # ;display uid: "title" injects into the room-name line (visible on every front-end),
+  # "line" is the historical "Room Number:" line below the room, and "both" does both.
+  # GemStone ignores this setting (it always injects into the title line). The value is
+  # read fresh from the lich_settings table on first access and then memoized.
+  # @return [String, nil] one of ROOMID_LOCATIONS, or nil before a game has been identified
+  def Lich.display_roomid_location
+    read_display_setting(:display_roomid_location) do |val|
+      val = "line" if val.nil? && XMLData.game != ""
+      val.nil? ? nil : (ROOMID_LOCATIONS.include?(val) ? val : "line")
     end
+  end
+
+  # Sets the DragonRealms room-id display placement and persists it. An unrecognized value is
+  # ignored (the current setting is retained) so a typo can never blank the display or feed the
+  # renderer an invalid placement.
+  # @param val [String, Symbol] one of ROOMID_LOCATIONS ("title", "line", or "both"); case-insensitive
+  # @return [void]
+  def Lich.display_roomid_location=(val)
+    normalized = val.to_s.downcase
+    return unless ROOMID_LOCATIONS.include?(normalized)
+
+    write_display_setting(:display_roomid_location, normalized)
   end
 
   def Lich.display_exits
-    if @@display_exits.nil?
-      begin
-        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='display_exits';")
-      rescue SQLite3::BusyException
-        sleep 0.1
-        retry
-      end
-      val = false if val.nil? and XMLData.game != ""; # default false
-      @@display_exits = (val.to_s =~ /on|true|yes/ ? true : false) if !val.nil?;
+    read_display_setting(:display_exits) do |val|
+      val = false if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
     end
-    return @@display_exits
   end
 
   def Lich.display_exits=(val)
-    @@display_exits = (val.to_s =~ /on|true|yes/ ? true : false)
-    begin
-      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('display_exits',?);", [@@display_exits.to_s.encode('UTF-8')])
-    rescue SQLite3::BusyException
-      sleep 0.1
-      retry
-    end
+    write_display_setting(:display_exits, val.to_s.match?(/on|true|yes/))
   end
 
   def Lich.display_stringprocs
-    if @@display_stringprocs.nil?
-      begin
-        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='display_stringprocs';")
-      rescue SQLite3::BusyException
-        sleep 0.1
-        retry
-      end
-      val = false if val.nil? and XMLData.game != ""; # default false
-      @@display_stringprocs = (val.to_s =~ /on|true|yes/ ? true : false) if !val.nil?;
+    read_display_setting(:display_stringprocs) do |val|
+      val = false if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
     end
-    return @@display_stringprocs
   end
 
   def Lich.display_stringprocs=(val)
-    @@display_stringprocs = (val.to_s =~ /on|true|yes/ ? true : false)
-    begin
-      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('display_stringprocs',?);", [@@display_stringprocs.to_s.encode('UTF-8')])
-    rescue SQLite3::BusyException
-      sleep 0.1
-      retry
+    write_display_setting(:display_stringprocs, val.to_s.match?(/on|true|yes/))
+  end
+
+  # Whether room exits are rendered as clickable command links (a <d> tag) or as
+  # plain text in room-display output. Persisted in the lich_settings table and
+  # shared across characters. When no value has been saved yet, the default is
+  # game-aware: DragonRealms defaults to off (plain text, matching the retired
+  # roomnumbers.lic look) while GemStone and any other game default to on
+  # (clickable links, the pre-existing core behavior).
+  # @return [Boolean, nil] true when exits should be clickable links; nil until
+  #   the game is identified (XMLData.game still blank), matching the pre-existing
+  #   display_* getters. Callers treat nil as falsy.
+  def Lich.display_room_links
+    read_display_setting(:display_room_links) do |val|
+      val = (XMLData.game =~ /^DR/ ? false : true) if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
     end
+  end
+
+  # Sets and persists the room-exit link toggle.
+  # @param val [Boolean, String] truthy values are any of on/true/yes
+  # @return [Boolean, String] the value passed in - Ruby assignment methods
+  #   always return their argument, not the method body's result
+  def Lich.display_room_links=(val)
+    write_display_setting(:display_room_links, val.to_s.match?(/on|true|yes/))
+  end
+
+  # Whether front ends that render stream windows (the streams capability)
+  # get the Lich Scripts window: the running scripts with pause/unpause and
+  # kill links, drawn by Lich (";display scriptwindow"). Off by default. A
+  # client that declared script_list gets the running-script data whatever
+  # this says (see Lich::Common::ScriptListFeed). Persisted in the
+  # lich_settings table.
+  # @return [Boolean, nil] nil until a game is identified and no value is stored
+  def Lich.display_script_window
+    read_display_setting(:display_script_window) do |val|
+      val = false if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
+    end
+  end
+
+  # Sets and persists the Lich Scripts window toggle, then draws the window
+  # for the clients that now get it, or clears it for those that no longer do.
+  # @param val [Boolean, String] truthy values are any of on/true/yes
+  def Lich.display_script_window=(val)
+    enabled = val.to_s.match?(/on|true|yes/)
+    write_display_setting(:display_script_window, enabled)
+    Lich::Common::ScriptListFeed.window_setting_changed(enabled) if defined?(Lich::Common::ScriptListFeed)
+  end
+
+  # Whether the Lich-injected room lines (Room Number, Room Exits, StringProcs)
+  # are wrapped in the fixed-width mono style. Persisted in the lich_settings
+  # table and shared across characters. When no value has been saved yet, the
+  # default is game-aware: DragonRealms defaults to on (mono, matching the
+  # retired roomnumbers.lic look) while GemStone and any other game default to
+  # off (the proportional game font, the pre-existing core behavior). The mono
+  # wrapper is only emitted on mono-capable frontends (see Frontend.supports_mono?).
+  # @return [Boolean, nil] true when the lines should render in the mono style;
+  #   nil until the game is identified (XMLData.game still blank), matching the
+  #   pre-existing display_* getters. Callers treat nil as falsy.
+  def Lich.display_room_mono
+    read_display_setting(:display_room_mono) do |val|
+      val = (XMLData.game =~ /^DR/ ? true : false) if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
+    end
+  end
+
+  # Sets and persists the room-line mono-font toggle.
+  # @param val [Boolean, String] truthy values are any of on/true/yes
+  # @return [Boolean, String] the value passed in - Ruby assignment methods
+  #   always return their argument, not the method body's result
+  def Lich.display_room_mono=(val)
+    write_display_setting(:display_room_mono, val.to_s.match?(/on|true|yes/))
+  end
+
+  def Lich.display_expgains
+    read_display_setting(:display_expgains) do |val|
+      val = ($frontend == 'genie' ? 'false' : 'true') if val.nil? && XMLData.game != ""
+      val.nil? ? nil : val.to_s.match?(/on|true|yes/)
+    end
+  end
+
+  def Lich.display_expgains=(val)
+    write_display_setting(:display_expgains, val.to_s.match?(/on|true|yes/))
   end
 
   def Lich.track_autosort_state
@@ -944,6 +1213,121 @@ module Lich
     rescue SQLite3::BusyException
       sleep 0.1
       retry
+    end
+  end
+
+  # Returns persisted launcher mode state for GUI login flow.
+  #
+  # @return [Boolean] true when persistent multi-launch mode is enabled
+  def Lich.track_persistent_launcher_mode
+    if @@track_persistent_launcher_mode.nil?
+      begin
+        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='track_persistent_launcher_mode';")
+      rescue SQLite3::BusyException
+        sleep 0.1
+        retry
+      end
+      @@track_persistent_launcher_mode = (val.to_s =~ /on|true|yes/ ? true : false)
+    end
+    return @@track_persistent_launcher_mode
+  end
+
+  # Persists launcher mode state for GUI login flow.
+  #
+  # @param val [Object] truthy/falsey value parsed to Boolean
+  # @return [void]
+  def Lich.track_persistent_launcher_mode=(val)
+    @@track_persistent_launcher_mode = (val.to_s =~ /on|true|yes/ ? true : false)
+    begin
+      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('track_persistent_launcher_mode',?);", [@@track_persistent_launcher_mode.to_s.encode('UTF-8')])
+    rescue SQLite3::BusyException
+      sleep 0.1
+      retry
+    end
+  end
+
+  # Default number of debug log files to retain when no user preference is set.
+  #
+  # @return [Integer] the built-in retention limit
+  MAX_DEBUG_LOGS_DEFAULT = 20
+
+  # Minimum allowed value for max_debug_logs to prevent accidental deletion
+  # of all log files.
+  #
+  # @return [Integer] the floor value enforced by the setter
+  MAX_DEBUG_LOGS_MINIMUM = 1
+
+  # Returns the maximum number of debug log files to retain in the temp
+  # directory. The value is lazily loaded from the +lich_settings+ database
+  # table on first access, then cached in a class variable for subsequent
+  # calls. When no persisted value exists, falls back to
+  # {MAX_DEBUG_LOGS_DEFAULT}.
+  #
+  # @return [Integer] the configured retention limit (>= {MAX_DEBUG_LOGS_MINIMUM})
+  #
+  # @example Query the current setting in-game
+  #   ;e respond Lich.max_debug_logs
+  #
+  # @see Lich.max_debug_logs=
+  # @see Lich.cleanup_debug_logs
+  def Lich.max_debug_logs
+    if @@max_debug_logs.nil?
+      begin
+        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='max_debug_logs';")
+      rescue SQLite3::BusyException
+        sleep 0.1
+        retry
+      end
+      @@max_debug_logs = val.nil? ? MAX_DEBUG_LOGS_DEFAULT : [val.to_i, MAX_DEBUG_LOGS_MINIMUM].max
+    end
+    @@max_debug_logs
+  end
+
+  # Persists the maximum number of debug log files to retain. Values below
+  # {MAX_DEBUG_LOGS_MINIMUM} are clamped to prevent accidental deletion of
+  # all logs.
+  #
+  # @param val [#to_i] the desired retention limit
+  # @return [void]
+  #
+  # @example Set retention to 50 files in-game
+  #   ;e Lich.max_debug_logs = 50
+  #
+  # @see Lich.max_debug_logs
+  # @see Lich.cleanup_debug_logs
+  def Lich.max_debug_logs=(val)
+    @@max_debug_logs = [val.to_i, MAX_DEBUG_LOGS_MINIMUM].max
+    begin
+      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('max_debug_logs',?);", [@@max_debug_logs.to_s.encode('UTF-8')])
+    rescue SQLite3::BusyException
+      sleep 0.1
+      retry
+    end
+  end
+
+  # Removes old debug log files from +temp_dir+, keeping at most
+  # {Lich.max_debug_logs} files. Files are sorted lexicographically by name
+  # (which encodes a timestamp), so the most recent files are retained.
+  #
+  # This method is called once during Lich startup (in +init.rb+) after the
+  # database has been initialized.
+  #
+  # @param temp_dir [String] the directory containing debug log files
+  # @return [void]
+  #
+  # @see Lich.max_debug_logs
+  def Lich.cleanup_debug_logs(temp_dir)
+    pattern = /^debug(?:-\d+)+\.log$/
+    candidates = Dir.entries(temp_dir).select { |fn| fn.match?(pattern) }
+    limit = Lich.max_debug_logs
+    return if candidates.length <= limit
+
+    candidates.sort.reverse[limit..-1].each do |old_file|
+      begin
+        File.delete(File.join(temp_dir, old_file))
+      rescue
+        Lich.log "error: #{$!}\n\t#{$!.backtrace.join("\n\t")}"
+      end
     end
   end
 end

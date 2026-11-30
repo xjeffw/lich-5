@@ -1,5 +1,7 @@
 require 'fiddle'
+require 'open3'
 require 'rbconfig'
+require_relative 'gtk_compaction'
 
 module Lich
   module Util
@@ -9,7 +11,7 @@ module Lich
     # This module uses a singleton pattern to manage a background thread that periodically
     # releases memory back to the operating system after running Ruby's garbage collector.
     #
-    # Settings are persisted per-character using Lich::Common::DB_Store and include:
+    # Settings are persisted per-character using InstanceSettings and include:
     # - auto_start: automatically start the memory releaser on module load
     # - interval: time in seconds between memory releases
     # - verbose: enable detailed logging
@@ -44,7 +46,7 @@ module Lich
     module MemoryReleaser
       # Default settings for memory releaser
       DEFAULT_SETTINGS = {
-        auto_start: false, # Disabled by default, user must enable
+        auto_start: true, # Disabled by default, user must enable
         interval: 900, # default of 15 minutes
         verbose: false,
       }.freeze
@@ -158,14 +160,13 @@ module Lich
 
         # Load settings from persistent storage
         #
-        # Settings are stored per-character using the format "game:character_name".
+        # Settings are stored per-character using InstanceSettings.
         # If no stored settings exist, defaults are used.
         #
         # @return [Hash] the loaded settings
         def load_settings
-          # Load from DB_Store with per-character scope
-          scope = "#{XMLData.game}:#{XMLData.name}"
-          stored_settings = Lich::Common::DB_Store.read(scope, 'lich_memory_releaser') || {}
+          # Load from InstanceSettings with per-character scope
+          stored_settings = Lich::Common::InstanceSettings['memoryreleaser'] || {}
           @settings = DEFAULT_SETTINGS.merge(stored_settings)
 
           # Apply loaded settings to instance variables
@@ -184,14 +185,12 @@ module Lich
 
         # Save current settings to persistent storage
         #
-        # Settings are stored per-character using the format "game:character_name".
+        # Settings are stored per-character using InstanceSettings character scope.
         #
         # @return [Hash] the saved settings
         def save_settings
-          # Save current settings to DB_Store with per-character scope
-          scope = "#{XMLData.game}:#{XMLData.name}"
-          Lich::Common::DB_Store.save(scope, 'lich_memory_releaser', @settings)
-          @settings
+          # Save current settings back to InstanceSettings with per-character scope
+          Lich::Common::InstanceSettings['memoryreleaser'] = @settings
         rescue => e
           respond "[MemoryReleaser] Error saving settings: #{e.message}"
           @settings
@@ -265,14 +264,24 @@ module Lich
 
         # Perform a complete memory release cycle
         #
-        # This runs Ruby's garbage collector with full mark and immediate sweep,
+        # Prunes stale entries from the GameObj shared identity index using the
+        # current interval as the TTL - any index entry not seen within the last
+        # +@interval+ seconds (and not held in an active registry) is evicted
+        # before the GC and OS-level release steps run. This ensures the index
+        # stays lean and the subsequent GC pass has the most to reclaim.
+        #
+        # Runs Ruby's garbage collector with full mark and immediate sweep,
         # attempts to compact the heap if available, and then releases memory
         # back to the operating system using platform-specific methods.
         #
         # @return [void]
         def release
+          before = print_memory_stats if @verbose
+          Lich::Common::GameObj.prune_index!(ttl: @interval, verbose: @verbose)
           run_gc
           release_to_os
+          after = print_memory_stats if @verbose
+          print_memory_diff(before, after) if @verbose
           log "Memory release completed"
         end
 
@@ -432,13 +441,16 @@ module Lich
         # Run Ruby's garbage collector
         #
         # Performs a full mark and immediate sweep, and attempts to compact
-        # the heap if the Ruby version supports it.
+        # the heap if the Ruby version supports it. Compaction is routed
+        # through Lich::Util::GtkCompaction, which keeps it safe to use
+        # alongside gtk3 -- see that module for why a plain GC.compact call
+        # isn't safe once gtk3 is loaded.
         #
         # @return [void]
         # @api private
         def run_gc
           GC.start(full_mark: true, immediate_sweep: true)
-          GC.compact if GC.respond_to?(:compact)
+          Lich::Util::GtkCompaction.safe_compact!
         end
 
         # Release memory back to the operating system
@@ -651,22 +663,25 @@ module Lich
         def get_process_memory_windows
           # Method 1: Try GetProcessMemoryInfo via PSAPI (most reliable, no console)
           begin
-            return get_memory_via_psapi
-          rescue => e
+            memory = get_memory_via_psapi
+            return memory unless memory.nil?
+          rescue StandardError, LoadError => e
             log "GetProcessMemoryInfo failed: #{e.message}" if @verbose
           end
 
           # Method 2: Try WMI via WIN32OLE (no console, but slower)
           begin
-            return get_memory_via_wmi
-          rescue => e
+            memory = get_memory_via_wmi
+            return memory unless memory.nil?
+          rescue StandardError, LoadError => e
             log "WMI failed: #{e.message}" if @verbose
           end
 
           # Method 3: PowerShell with hidden window (last resort)
           begin
-            return get_memory_via_powershell
-          rescue => e
+            memory = get_memory_via_powershell
+            return memory unless memory.nil?
+          rescue StandardError, LoadError => e
             log "PowerShell failed: #{e.message}" if @verbose
           end
 
@@ -756,11 +771,19 @@ module Lich
           # Use PowerShell with hidden window as last resort
           script = "(Get-Process -Id #{Process.pid}).WorkingSet64"
 
-          # Use PowerShell with WindowStyle Hidden to prevent console window
-          output = `powershell.exe -WindowStyle Hidden -NoProfile -Command "#{script}" 2>NUL`
+          # Use argv form so Ruby launches PowerShell directly instead of
+          # inserting a visible cmd.exe process around the hidden fallback.
+          output, _error, status = Open3.capture3(
+            'powershell.exe',
+            '-WindowStyle', 'Hidden',
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command', script
+          )
 
-          if output && !output.empty?
-            return output.strip.to_f / (1024.0 * 1024.0)
+          value = output.strip
+          if status.success? && value.match?(/\A\d+\z/)
+            return value.to_f / (1024.0 * 1024.0)
           end
 
           nil
@@ -771,11 +794,13 @@ module Lich
       @instance = nil
 
       class << self
-        # @api private
+        # @api private Internal plumbing for Manager -> launcher communication.
+        #   No compatibility guarantee. Do not call from external scripts.
         # @return [Queue] the command queue for communicating with the launcher thread
         attr_reader :command_queue
 
-        # @api private
+        # @api private Internal plumbing for Manager -> launcher communication.
+        #   No compatibility guarantee. Do not call from external scripts.
         # @return [Thread, nil] the current worker thread
         attr_reader :worker_thread
 
@@ -894,6 +919,15 @@ module Lich
           @instance&.stop
           @instance = nil
         end
+      end
+
+      # Trigger auto-start check on module load
+      Thread.new do
+        sleep(0.5) until (defined?(XMLData))
+        sleep(0.5) until (defined?(InstanceSettings))
+        sleep(0.5) while XMLData.game.nil? || XMLData.name.nil?
+        sleep(5)
+        Lich::Util::MemoryReleaser.instance
       end
     end
   end

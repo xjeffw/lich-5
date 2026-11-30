@@ -1,28 +1,51 @@
 # Carve out from lich.rbw
 # class DownstreamHook 2024-06-13
 
+require_relative 'hook_registry'
+require_relative 'script_death'
+
 module Lich
   module Common
     class DownstreamHook
+      extend HookRegistry
+
       @@downstream_hooks ||= Hash.new
       @@downstream_hook_sources ||= Hash.new
+      @@downstream_hook_owners ||= Hash.new
+      @@downstream_hook_persist ||= Hash.new
+      @@downstream_hook_priorities ||= Hash.new
 
-      def DownstreamHook.add(name, action)
-        unless action.is_a?(Proc)
-          echo "DownstreamHook: not a Proc (#{action})"
-          return false
-        end
-        @@downstream_hook_sources[name] = (Script.current.name || "Unknown")
-        @@downstream_hooks[name] = action
+      # Per-class storage for the shared HookRegistry methods.
+      def self._hooks
+        @@downstream_hooks
+      end
+
+      def self._hook_sources
+        @@downstream_hook_sources
+      end
+
+      def self._hook_owners
+        @@downstream_hook_owners
+      end
+
+      def self._hook_persist
+        @@downstream_hook_persist
+      end
+
+      def self._hook_priorities
+        @@downstream_hook_priorities
       end
 
       def DownstreamHook.run(server_string)
-        for key in @@downstream_hooks.keys
+        for key in ordered_hook_names
           return nil if server_string.nil?
           begin
-            server_string = @@downstream_hooks[key].call(server_string.dup) if server_string.is_a?(String)
+            action = hook_action(key)
+            next unless action
+
+            server_string = action.call(server_string.dup) if server_string.is_a?(String)
           rescue
-            @@downstream_hooks.delete(key)
+            remove(key)
             respond "--- Lich: DownstreamHook: #{$!}"
             respond $!.backtrace.first
           end
@@ -30,25 +53,10 @@ module Lich
         return server_string
       end
 
-      def DownstreamHook.remove(name)
-        @@downstream_hook_sources.delete(name)
-        @@downstream_hooks.delete(name)
-      end
-
-      def DownstreamHook.list
-        @@downstream_hooks.keys.dup
-      end
-
-      def DownstreamHook.sources
-        info_table = Terminal::Table.new :headings => ['Hook', 'Source'],
-                                         :rows     => @@downstream_hook_sources.to_a,
-                                         :style    => { :all_separators => true }
-        Lich::Messaging.mono(info_table.to_s)
-      end
-
-      def DownstreamHook.hook_sources
-        @@downstream_hook_sources
-      end
+      # Apply this registry's per-script-death policy (remove script-scoped
+      # hooks, keep persistent ones, warn on undeclared) so the kill path does
+      # not need to know about DownstreamHook by name.
+      ScriptDeath.on_death { |script| cleanup_on_death(script.object_id) }
     end
   end
 end

@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-Lich::Util.install_gem_requirements({ 'ffi' => true })
-
 module Lich
   module Common
     module GUI
@@ -13,10 +11,14 @@ module Lich
       # Uses DPAPI (Data Protection API) via Credential Manager for encryption
       # No PowerShell subprocess calls - direct Win32 API access
       module WindowsCredentialManager
-        extend FFI::Library
-
-        # Load advapi32.dll and kernel32.dll for Credential Manager functions (Windows only)
+        # Everything FFI-related is Windows-only, so it's guarded together: this keeps
+        # the module inert (no ffi requires, no FFI constant references) on load for
+        # every other platform instead of depending on ffi already being loaded by
+        # whatever required this file first. OS itself must still be defined by the
+        # requirer - master_password_manager.rb requires 'os' before requiring this.
         if OS.windows?
+          Lich::Util.install_gem_requirements({ 'ffi' => true })
+          extend FFI::Library
           ffi_lib 'advapi32', 'kernel32'
         end
 
@@ -36,26 +38,25 @@ module Lich
         # Max credential size (512KB)
         CRED_MAX_CREDENTIAL_BLOB_SIZE = 512 * 1024
 
-        # Credential structure for Win32 API
-        class CredentialStruct < FFI::Struct
-          layout(
-            :flags, :uint32,
-            :type, :uint32,
-            :target_name, :pointer,
-            :comment, :pointer,
-            :last_written, :uint64,
-            :credential_blob_size, :uint32,
-            :credential_blob, :pointer,
-            :persist, :uint32,
-            :attribute_count, :uint32,
-            :attributes, :pointer,
-            :target_alias, :pointer,
-            :user_name, :pointer
-          )
-        end
-
-        # FFI function definitions (Windows only)
+        # Credential structure and FFI function definitions (Windows only)
         if OS.windows?
+          class CredentialStruct < FFI::Struct
+            layout(
+              :flags, :uint32,
+              :type, :uint32,
+              :target_name, :pointer,
+              :comment, :pointer,
+              :last_written, :uint64,
+              :credential_blob_size, :uint32,
+              :credential_blob, :pointer,
+              :persist, :uint32,
+              :attribute_count, :uint32,
+              :attributes, :pointer,
+              :target_alias, :pointer,
+              :user_name, :pointer
+            )
+          end
+
           attach_function :CredReadW, [:pointer, :uint32, :uint32, :pointer], :bool
           attach_function :CredWriteW, [:pointer, :uint32], :bool
           attach_function :CredDeleteW, [:pointer, :uint32, :uint32], :bool
@@ -124,7 +125,7 @@ module Lich
                 Lich.log "debug: Credential stored successfully"
                 true
               else
-                error_code = GetLastError
+                error_code = FFI::LastError.winapi_error
                 Lich.log "error: CredWriteW failed with error code #{error_code}"
                 false
               end
@@ -137,8 +138,12 @@ module Lich
           # Retrieve a generic credential from Credential Manager
           # @param target_name [String] Target/service name to retrieve
           # @return [String, nil] Retrieved password/secret, or nil if not found
-          def retrieve_credential(target_name)
-            return nil unless available?
+          # @param strict [Boolean] raise for failures other than confirmed absence
+          def retrieve_credential(target_name, strict: false)
+            unless available?
+              raise IOError, "Windows Credential Manager unavailable" if strict
+              return nil
+            end
 
             begin
               target_name_wide = string_to_wide(target_name)
@@ -163,12 +168,15 @@ module Lich
 
                 password
               else
-                error_code = GetLastError
+                error_code = FFI::LastError.winapi_error
+                raise IOError, "CredReadW failed with error code #{error_code}" if strict && error_code != 1168
                 # ERROR_NOT_FOUND = 1168, so only log unexpected errors
                 Lich.log "error: CredReadW failed with error code #{error_code}" unless error_code == 1168
                 nil
               end
             rescue StandardError
+              raise if strict
+
               # Don't log as error for "not found" - it's expected on first run
               # Only actual failures (encoding, access, API errors) should log
               nil
@@ -190,7 +198,7 @@ module Lich
               if result
                 true
               else
-                error_code = GetLastError
+                error_code = FFI::LastError.winapi_error
                 Lich.log "error: CredDeleteW failed with error code #{error_code}"
                 false
               end

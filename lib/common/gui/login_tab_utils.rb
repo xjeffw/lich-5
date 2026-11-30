@@ -1,5 +1,12 @@
 # frozen_string_literal: true
 
+require_relative '../authentication/gui'
+require_relative '../frontend'
+require_relative '../frontend_launcher'
+require_relative '../frontend_locator'
+require_relative '../saga_launch_policy'
+require_relative '../saga_managed_launcher'
+
 module Lich
   module Common
     module GUI
@@ -69,55 +76,109 @@ module Lich
 
         # Sets up the play button handler
         # Configures the click event for the play button to launch the game
+        # Delegates to Authentication::GUI for authentication logic
         #
         # @param button [Gtk::Button] The play button
         # @param login_info [Hash] Login information for the character
         # @param callback [Proc] Callback to execute when play button is clicked
         # @return [void]
         def self.setup_play_button_handler(button, login_info, callback)
-          button.signal_connect('button-release-event') { |_owner, ev|
-            if (ev.event_type == Gdk::EventType::BUTTON_RELEASE)
-              if (ev.button == 1)
-                button.sensitive = false
+          if launchable_frontend?(login_info)
+            button.tooltip_text = nil
+          else
+            frontend_name = Frontend.display_name(login_info[:frontend])
+            button.tooltip_text = "#{frontend_name} is not available on this computer"
+          end
 
-                # Authenticate and prepare launch data
-                launch_data_hash = Authentication.authenticate(
+          button.signal_connect('button-release-event') { |_owner, ev|
+            if ev.event_type == Gdk::EventType::BUTTON_RELEASE && ev.button == 1
+              unless launchable_frontend?(login_info, refresh: true)
+                Lich.msgbox(
+                  message: "#{Frontend.display_name(login_info[:frontend])} is no longer available. Change the Frontend dropdown in Account Management > Accounts, or configure the client in the Frontends tab.",
+                  icon: :error
+                )
+                next true
+              end
+
+              button.tooltip_text = nil
+
+              if SagaLaunchPolicy.custom_launch_conflict?(
+                frontend: login_info[:frontend],
+                custom_launch: login_info[:custom_launch]
+              )
+                Lich.msgbox(
+                  message: SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT,
+                  icon: :error
+                )
+                next true
+              elsif saga_managed_login?(login_info)
+                button.sensitive = false
+                result = SagaManagedLauncher.launch(
                   account: login_info[:user_id],
-                  password: login_info[:password],
                   character: login_info[:char_name],
                   game_code: login_info[:game_code]
                 )
-
-                # Check if authentication succeeded (Hash) or failed (String error message)
-                if launch_data_hash.is_a?(Hash)
-                  launch_data = Authentication.prepare_launch_data(
-                    launch_data_hash,
-                    login_info[:frontend],
-                    login_info[:custom_launch],
-                    login_info[:custom_launch_dir]
+                if result[:ok]
+                  callback&.call(
+                    nil,
+                    login_info.merge(managed_launch_completed: true, managed_launch_pid: result[:pid])
                   )
-
-                  # Call the play callback if provided
-                  callback.call(launch_data) if callback
+                  Lich::Common::Authentication::GUI.schedule_button_reenable(button)
                 else
-                  # Authentication failed - show error message
-                  error_dialog = Gtk::MessageDialog.new(
-                    parent: button.toplevel,
-                    flags: :modal,
-                    type: :error,
-                    buttons: :ok,
-                    message: "Authentication Failed"
-                  )
-                  error_dialog.secondary_text = launch_data_hash
-                  error_dialog.run
-                  error_dialog.destroy
                   button.sensitive = true
+                  Lich.msgbox(
+                    message: "Failed to launch Saga: #{result[:error]}",
+                    icon: :error
+                  )
                 end
-              elsif (ev.button == 3)
-                pp "I would be adding to a team tab"
+              else
+                Lich::Common::Authentication::GUI.authenticate_and_launch(
+                  button: button,
+                  login_info: login_info,
+                  on_success: callback
+                )
               end
+            elsif ev.button == 3
+              pp "I would be adding to a team tab"
             end
           }
+        end
+
+        # Returns whether a saved entry should use Saga's own authentication
+        # and Via-Lich process launch instead of Lich's game-key handoff.
+        #
+        # Callers reject Saga/Custom Launch conflicts before this predicate.
+        #
+        # @param login_info [Hash]
+        # @return [Boolean]
+        def self.saga_managed_login?(login_info)
+          return false if custom_launch?(login_info[:custom_launch])
+
+          Frontend.canonical_name(login_info[:frontend]) == 'saga'
+        end
+
+        # Checks machine-local frontend availability without constraining saved
+        # entry storage or identity. Explicit Custom Launch entries remain valid.
+        #
+        # @param login_info [Hash]
+        # @param refresh [Boolean]
+        # @return [Boolean]
+        def self.launchable_frontend?(login_info, refresh: false)
+          return true if custom_launch?(login_info[:custom_launch])
+
+          FrontendLauncher.launchable?(
+            login_info[:frontend],
+            locator: FrontendLocator,
+            refresh: refresh
+          )
+        end
+
+        # Returns whether a value contains a usable Custom Launch command.
+        #
+        # @param value [Object]
+        # @return [Boolean]
+        def self.custom_launch?(value)
+          !value.to_s.strip.empty?
         end
 
         # Sets up the remove button handler
@@ -165,9 +226,10 @@ module Lich
         # @param theme_state [Boolean] Current theme state
         # @param tab_layout_state [Boolean] Current tab layout state
         # @param autosort_state [Boolean] Current autosort state
+        # @param persistent_launcher_state [Boolean] Current persistent launcher mode state
         # @param callbacks [Hash] Callbacks for settings changes
         # @return [Hash] Hash containing created UI elements
-        def self.create_global_settings_components(parent_container, theme_state, tab_layout_state, autosort_state, callbacks)
+        def self.create_global_settings_components(parent_container, theme_state, tab_layout_state, autosort_state, persistent_launcher_state, callbacks)
           # Create toggle button styling
           togglebutton_provider = create_toggle_button_css_provider
 
@@ -176,12 +238,16 @@ module Lich
           theme_select = Gtk::Switch.new
           tab_select = Gtk::Switch.new
           sort_select = Gtk::Switch.new
+          persistent_launcher_select = Gtk::Switch.new
           theme_select_label = Gtk::Label.new('Dark Theme')
           tab_select_label = Gtk::Label.new('Tab Layout')
           sort_select_label = Gtk::Label.new('AutoSort')
+          persistent_launcher_label = Gtk::Label.new('Multi-Launch')
           theme_select.set_active(true) if theme_state == true
           tab_select.set_active(true) if tab_layout_state == true
           sort_select.set_active(true) if autosort_state == true
+          # Keep the helper pure/testable by taking this state as input.
+          persistent_launcher_select.set_active(true) if persistent_launcher_state == true
 
           # Add switches to slider box
           # slider_box = Gtk::Box.new(:vertical, 5)
@@ -195,6 +261,8 @@ module Lich
           # row2 = Gtk::Box.new(:horizontal, 10)
           row1.pack_start(sort_select, expand: false, fill: false, padding: 0)
           row1.pack_start(sort_select_label, expand: false, fill: false, padding: 0)
+          row1.pack_start(persistent_launcher_select, expand: false, fill: false, padding: 0)
+          row1.pack_start(persistent_launcher_label, expand: false, fill: false, padding: 0)
 
           slider_box.pack_start(row1, expand: false, fill: false, padding: 0)
           # slider_box.pack_start(row2, expand: false, fill: false, padding: 0)
@@ -241,6 +309,13 @@ module Lich
             false
           }
 
+          # Persistent launcher switch handler
+          persistent_launcher_select.signal_connect('state-set') { |_widget, state|
+            Lich.track_persistent_launcher_mode = state
+            callbacks[:on_persistent_launcher_change]&.call(state)
+            false
+          }
+
           # Initially hide the slider box
           slider_box.visible = false
 
@@ -250,7 +325,8 @@ module Lich
             settings_option: settings_option,
             theme_select: theme_select,
             tab_select: tab_select,
-            sort_select: sort_select
+            sort_select: sort_select,
+            persistent_launcher_select: persistent_launcher_select
           }
         end
 
