@@ -27,6 +27,12 @@ module Lich
     CONSENT_TIMEOUT_SECONDS = 120
     BUNDLER_RECOVERY_TIMEOUT_SECONDS = 120
     ALERT_TIMEOUT_SECONDS = 120
+    # Developer escape hatch: skip the startup gem check and the gem repairs
+    # init.rb offers, for example while changing the Gemfile before the
+    # Ruby4Lich5 manifest follows. See bypass_requested?.
+    BYPASS_FLAG = '--bypass-gemcheck'
+    BYPASS_ENV  = 'LICH_BYPASS_GEMCHECK'
+    BYPASS_ENV_OFF = %w[0 false no off].freeze
 
     # Records why a recovery did not run without treating that decision as a
     # manifest or Bundler failure.
@@ -45,6 +51,8 @@ module Lich
     # @param groups [Array<Symbol>] Bundler groups to verify
     # @return [void]
     def verify!(*groups)
+      return note_bypass if bypass_requested?
+
       groups = [:default] if groups.empty?
       configure_gemfile!
 
@@ -78,18 +86,38 @@ module Lich
     # Repair always finishes after this process exits (relaunching a session,
     # not a one-shot command); already-loaded native or pure code cannot be
     # safely replaced by changing the installed-spec registry in this process.
+    #
+    # When the accepted manifest cannot be fetched (GitHub unreachable),
+    # startup uses the last accepted manifest saved in DATA_DIR, and without
+    # one, the plain missing-gem check. Either fallback never repairs: a
+    # repair is planned only from a live manifest. Invalid policy still fails
+    # closed. A live manifest is saved only once its gems activate, so one
+    # startup rejects never replaces the saved copy.
+    #
+    # @param groups [Array<Symbol>] Bundler groups to verify
+    # @return [void]
     def verify_windows!(groups)
-      recovery = DependencyRecovery.new(relaunch: relaunch_after_repair?)
+      recovery = DependencyRecovery.new(relaunch: relaunch_after_repair?, manifest_cache_path: manifest_cache_path)
       policy = AcceptedGemPolicy.new(recovery: recovery)
       begin
         check = policy.check(required_dependencies(groups))
       rescue AcceptedGemPolicy::UnsupportedRuntimeError => e
         return verify_unsupported_windows_runtime!(groups, e)
+      rescue AcceptedGemPolicy::AcquisitionError => e
+        raise if policy.cached_plan
+
+        return verify_without_policy!(groups, e)
+      ensure
+        # Also when the saved copy's check raises, so the failure log shows
+        # which policy the error came from.
+        note_cached_policy(policy.cached_plan) if policy.cached_plan
       end
       if check.needed.empty?
         note_recommended(check) unless Array(check.recommended).empty?
         note_relaxed_floors(check) unless Array(check.relaxed_floors).empty?
-        return policy.activate!(check)
+        policy.activate!(check)
+        recovery.save_accepted_manifest(check.plan)
+        return true
       end
       exit 1 unless recovery_units_approved?(check.plan.units, groups)
 
@@ -98,6 +126,55 @@ module Lich
       raise recovery_error(result) unless result.success?
       raise DependencyRecovery::Error, 'accepted-version repair did not schedule its required restart' unless result.restart_required
       exit_after_scheduled_repair!
+    end
+
+    # Whether this start skips the gem check: the --bypass-gemcheck argument
+    # (any case), or LICH_BYPASS_GEMCHECK set to anything but empty, 0,
+    # false, no or off. Then GemCheck and init.rb's sqlite3 and gtk3 load
+    # repairs neither check, pin nor repair gems: normal RubyGems version
+    # resolution applies, and a missing gem raises its LoadError where
+    # it is required. (Lich::Util.install_gem_requirements, which a few
+    # built-in loaders use for ffi, os and kramdown, still installs a missing
+    # gem.)
+    # @param argv [Array<String>]
+    # @param env [#[]]
+    # @return [Boolean]
+    def bypass_requested?(argv = ARGV, env = ENV)
+      return true if bypass_flag_given?(argv)
+
+      value = env[BYPASS_ENV].to_s.strip.downcase
+      !value.empty? && !BYPASS_ENV_OFF.include?(value)
+    end
+
+    # @param argv [Array<String>]
+    # @return [Boolean] whether +argv+ holds the --bypass-gemcheck argument
+    def bypass_flag_given?(argv = ARGV)
+      Array(argv).any? { |arg| bypass_flag?(arg) }
+    end
+
+    # @param arg [String] one command-line argument
+    # @return [Boolean] whether +arg+ is --bypass-gemcheck, in any case
+    def bypass_flag?(arg)
+      arg.to_s.casecmp?(BYPASS_FLAG)
+    end
+
+    # The startup arguments that choose what Lich does. --bypass-gemcheck is
+    # only a modifier, so a launch with nothing else still opens the default
+    # GUI launcher (see main.rb).
+    # @param argv [Array<String>]
+    # @return [Array<String>] +argv+ without --bypass-gemcheck
+    def launch_args(argv = ARGV)
+      Array(argv).reject { |arg| bypass_flag?(arg) }
+    end
+
+    # Records, for the debug log and the console, that the check was skipped.
+    # @return [void]
+    def note_bypass
+      source = bypass_flag_given? ? BYPASS_FLAG : BYPASS_ENV
+      message = "Gem check bypassed (#{source}): GemCheck does not check, pin or repair gems."
+      note(message)
+      safe_call { $stderr.puts("warning: #{message}") }
+      nil
     end
 
     # The one place that decides whether a gem repair that finishes after this
@@ -143,16 +220,54 @@ module Lich
     # example native ARM64 RubyInstaller, while Ruby4Lich5 ships only x64), so
     # there are no accepted versions to enforce and nothing to repair from.
     # Apply the plain missing-gem check instead of refusing to start; a
-    # malformed or unreachable manifest still fails closed in verify_windows!.
+    # malformed manifest still fails closed in verify_windows!; an unreachable
+    # one falls back as described there.
     # @param groups [Array<Symbol>]
     # @param error [AcceptedGemPolicy::UnsupportedRuntimeError]
     # @return [void]
     def verify_unsupported_windows_runtime!(groups, error)
+      verify_installed_only!(groups, error)
+    end
+
+    # The accepted manifest could not be fetched and no saved copy is usable.
+    # Start when every declared gem is installed, without enforcing accepted
+    # versions, and record that in the debug log.
+    # @param groups [Array<Symbol>]
+    # @param error [AcceptedGemPolicy::AcquisitionError]
+    # @return [void]
+    def verify_without_policy!(groups, error)
+      verify_installed_only!(groups, error)
+      note("Accepted gem policy could not be fetched (#{error.message}); " \
+           'started without checking accepted gem versions.')
+    end
+
+    # @param groups [Array<Symbol>]
+    # @param error [Exception] shown when a gem is missing
+    # @return [void]
+    def verify_installed_only!(groups, error)
       missing = missing_gems(groups)
       return if missing.empty?
 
       alert(missing: missing, groups: groups, error: error)
       exit 1
+    end
+
+    # Records that startup checked the installed gems against the saved
+    # manifest because the live one could not be fetched.
+    #
+    # @param plan [DependencyRecovery::Plan] the cached plan
+    # @return [void]
+    # @api private
+    def note_cached_policy(plan)
+      note("Accepted gem policy could not be fetched (#{plan.acquisition_error}); " \
+           "checked the installed gems against the copy saved #{plan.fetched_at}.")
+    end
+
+    # @return [String, nil] where startup saves the last accepted manifest
+    def manifest_cache_path
+      return nil unless defined?(DATA_DIR)
+
+      File.join(DATA_DIR, DependencyRecovery::MANIFEST_CACHE_FILENAME)
     end
 
     def recovery_error(result)
@@ -449,7 +564,8 @@ module Lich
       when DependencyRecovery::StagingTimeoutError
         "The runtime recovery download timed out.\nCheck your connection and retry. If it repeats, use a faster connection or contact the release maintainer."
       when AcceptedGemPolicy::AcquisitionError
-        "Lich could not retrieve the accepted runtime policy.\nCheck your network connection and retry. Startup requires reachable policy."
+        "Lich could not retrieve the accepted runtime policy, and the installed gems need a repair that requires it.\n" \
+          "Check your network connection and retry once GitHub is reachable."
       when AcceptedGemPolicy::UnsupportedRuntimeError
         "Automatic gem repair is not available for Ruby #{RUBY_VERSION} on #{Gem::Platform.local}.\n" \
           "Install the missing gems with 'gem install', or install Ruby with the Ruby4Lich5 installer (on ARM64, Windows 11 only)."

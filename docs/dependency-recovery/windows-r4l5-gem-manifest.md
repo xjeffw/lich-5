@@ -187,10 +187,48 @@ Timeout stops before runtime writes or helper launch, removes partial staging,
 and reports network retry guidance without an installer link. The next launch
 starts a new workspace, so a persistently slow connection may hit the cap again;
 use a faster connection or request a reviewed budget/package-sizing adjustment.
-Per-connection/read limits also apply. Unavailable service, an unsupported target,
-invalid declarations or invalid policy stops Windows startup with an explicit error. There is no cached
-policy or offline success fallback. A healthy local gem set still requires the
-accepted policy lookup.
+Per-connection/read limits also apply. Invalid declarations or invalid policy
+stop Windows startup with an explicit error. A valid manifest without a target
+for this Ruby and platform uses the plain missing-gem check.
+
+An unreachable manifest is different: a network failure (for example GitHub's
+release CDN answering `618 jwt:expired`) says nothing about whether the
+installed gems are acceptable. Startup handles it in this order:
+
+1. The fetch is retried once, after a short pause, within the same manifest
+   time budget. The retry gets a newly signed release-asset redirect. A body
+   that ended early counts as a network failure and is retried too: one
+   shorter than its `Content-Length`, an empty one (headers and then a closed
+   connection), or a compressed body that is damaged or cut short. The fetch
+   asks for the manifest uncompressed (`Accept-Encoding: identity`); a body a
+   server compresses anyway (gzip or deflate) arrives as sent, is checked
+   against its `Content-Length` and is then decoded in full, so a cut stream
+   fails to decode rather than yielding part of the JSON. A body in an
+   encoding Lich cannot decode also counts as a failed download. An empty
+   published manifest is therefore treated as a failed download. Client errors
+   such as 404 are not retried, and a complete but malformed manifest is
+   invalid policy.
+2. A start whose live manifest startup accepts (the policy check passes and
+   the selected gems activate) saves it to
+   `DATA_DIR/r4l5-gem-manifest.cache.json`: raw bytes, source URL, Lich
+   version, SHA-256 and fetch time, written atomically; a failed write is
+   ignored. A manifest that startup rejects, or that needs a repair, never
+   replaces the saved copy; after a repair, the next start saves it. When the
+   fetch fails, the saved copy is used if it is for the same manifest URL and
+   the same Lich version, and its digest matches. It goes through the same
+   validation, and its accepted versions are enforced and activated as usual.
+   The log records that the saved copy was checked and when it was fetched,
+   including when that check stops startup. A copy saved by another Lich
+   version is not used: it was accepted for that version's Gemfile, so the
+   first start after an update during an outage takes step 3.
+3. With no usable saved copy, startup applies the plain missing-gem check,
+   as for an unsupported target, and the debug log records that accepted
+   versions were not checked.
+
+Neither fallback repairs. A repair is planned only from a live manifest, so
+when one is needed, startup stops with the retry guidance. Invalid policy never
+falls back to the saved copy, and repair planning (`recovery_plan`, such as the
+sqlite3 load repair) always uses a freshly fetched manifest.
 
 A missing transitive dependency in an otherwise accepted installed gem is a
 local installation failure: repair or reinstall Ruby4Lich5, then retry. It is
@@ -198,6 +236,23 @@ reported separately from unreachable policy, missing server coverage and
 incompatible accepted versions. Lich does not download an unlisted dependency
 to conceal a damaged installation. Genuine requirement conflicts remain policy
 compatibility failures and retain maintainer guidance.
+
+### Developer bypass
+
+`--bypass-gemcheck`, or `LICH_BYPASS_GEMCHECK` set to anything but empty, `0`,
+`false`, `no` or `off`, skips the startup gem check on every platform. It also
+skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Neither checks, pins
+or repairs gems: normal RubyGems version resolution applies, and a missing gem
+raises its `LoadError` where it is required. The few built-in
+loaders that use `Lich::Util.install_gem_requirements` (for `ffi`, `os` and
+`kramdown`) still install a missing gem. A launch with only the flag still opens
+the GUI launcher. The flag carries over only to sessions Lich starts directly,
+such as those the GTK and WebUI launchers start through `SessionLauncher`; the
+variable reaches them through the environment. A session Saga starts gets
+neither from Lich's command line: Saga builds its own. Set the variable instead,
+which works only if Saga passes its environment to the Lich it starts. Startup prints a warning and records it in
+the debug log. Use it while changing dependencies before the Gemfile and this
+manifest agree, not for normal play.
 
 ### Package minimum
 
@@ -308,9 +363,11 @@ and also at `version` when their package carries the flag.
 
 If a kept self-built gtk3 or sqlite3 then fails to load, the existing
 load-failure repair in `init.rb` installs the R4L5 build and moves the
-self-built copy aside. Other native packages (for example `ox` and `curses`)
-have no load-failure repair, so a self-built copy that builds but cannot load
-stops startup until the user reinstalls it or reruns the Ruby4Lich5 installer.
+self-built copy aside. A copy outside the runtime's gem home is not moved: the
+repair stops and names it (see Recovery transaction). Other native packages
+(for example `ox` and `curses`) have no load-failure repair, so a self-built
+copy that builds but cannot load stops startup until the user reinstalls it or
+reruns the Ruby4Lich5 installer.
 
 Resolution and activation use the minimums as floors and keep the resolver's
 existing preference: the highest acceptable installed version, or the version
@@ -374,9 +431,10 @@ before on every Lich release.
 
 ## Supported-client policy retention
 
-Because Windows startup requires reachable accepted policy, promotion must
-preserve startup compatibility for every explicitly supported client revision,
-including its roots, manifest schema, target ABI/platform and requirements.
+Promotion must preserve startup compatibility for every explicitly supported
+client revision, including clients that require reachable accepted policy.
+Preserve each client's roots, manifest schema, target ABI/platform and
+requirements.
 A new client declaration or dependency floor must not silently withdraw policy
 coverage or invalidate requirements for a still-supported older client. Retain
 that client's compatible policy and recovery coverage until maintainers explicitly
@@ -413,6 +471,18 @@ an error rather than continuing with an older version.
 No second permanent GTK tree or user `GEM_HOME` is used. Staging is removed after
 direct recovery or after the replacement helper completes. This policy does not
 remove old Ruby installations or user-added gems.
+
+The helper only moves files inside the runtime's gem home. A copy of a repaired
+package in another gem directory, such as the per-user one that
+`gem install --user-install` fills (`~/.local/share/gem/ruby/<version>`), is
+left in place by the accepted-version repair at startup: the accepted copy is
+installed into the gem home, and startup then chooses among the copies by its
+normal version and platform rules. The post-repair check counts only copies in
+the gem home. A load-failure repair stops instead, naming the outside copy
+(`installed gem path is outside Ruby runtime`), because that copy may be the one
+that failed to load and startup could select it again; the player removes it and
+starts Lich. So does any repair when the gem home is a player-set `GEM_HOME` and
+the Ruby installation's own gem directory holds a copy.
 
 Release order: accepted recovery artifacts and a matching installer must already
 be available before this runtime change is released. Only clients that receive

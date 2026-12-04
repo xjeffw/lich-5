@@ -47,6 +47,11 @@ module Lich
       # An <a> start tag or end tag, and the start tag of a game object link.
       LINK_TAG           = %r{<a(?:\s[^>]*)?>|</a>}.freeze
       GAME_LINK          = /<a\s[^>]*\bexist=/.freeze
+      # A bare LF straight after a stream or output state tag. The game ends
+      # its lines with CRLF; a quiet DownstreamHook forwards the state tags of
+      # a line it hides as "<tag/>\n" (Lich::Util.preserve_quiet_state_tags),
+      # and that LF is framing, not text the Wizard should print.
+      QUIET_TAG_LF       = %r{(<(?:pushStream|popStream|output)\b[^>]*/>)\n}.freeze
       DOUBLE_PUSH_BOLD   = '<pushBold/><pushBold/>'
       DOUBLE_POP_BOLD    = '<popBold/><popBold/>'
       # A single bold pair around nothing but an optional article and one
@@ -89,6 +94,7 @@ module Lich
             return nil if line.nil?
           end
 
+          line = line.gsub(QUIET_TAG_LF, '\\1')
           line = translate_launch_url(line)
           line = translate_speech(line)
           line = translate_thoughts(line)
@@ -267,14 +273,28 @@ module Lich
           strip_simple(line)
         end
 
-        # Accumulate until both pushStream and style elements balance.
-        # Returns nil while still buffering.
+        # Accumulate until both pushStream and style elements balance, so an
+        # element split across reads is converted whole.
+        #
+        # A prompt is the recovery boundary for unmatched tags: a line holding
+        # a <prompt> is released even while unbalanced. The tags can stay
+        # unmatched for good -- a quiet DownstreamHook can drop a closer, and
+        # the server itself sometimes sends an extra pushStream (a captured
+        # room update carries two room pushes and one pop before its prompt).
+        # Without a release point every later line arrives balanced, the
+        # deficit never closes, nothing more reaches the frontend, and the
+        # buffer grows without limit.
+        #
+        # @param line [String] the next server line
+        # @return [String, nil] the held text plus this line, or nil while
+        #   waiting for a closing tag or a prompt
+        # @api private
         def buffer_sf_multiline(line)
           if $sftowiz_multiline
             $sftowiz_multiline += line
             line = $sftowiz_multiline
           end
-          if unbalanced_stream?(line) || unbalanced_style?(line)
+          if (unbalanced_stream?(line) || unbalanced_style?(line)) && !line.include?('<prompt')
             $sftowiz_multiline = line
             return nil
           end
