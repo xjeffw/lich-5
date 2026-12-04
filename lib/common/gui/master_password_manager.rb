@@ -317,8 +317,10 @@ module Lich
         end
 
         private_class_method def self.linux_keychain_available?
-          response = system('command -v secret-tool >/dev/null 2>&1')
-          Lich.log "debug: secret-tool command not found; Linux keychain unavailable" if response == false
+          response = ENV['PATH'].split(File::PATH_SEPARATOR).any? do |dir|
+            File.executable?(File.join(dir, 'secret-tool'))
+          end
+          Lich.log "debug: secret-tool command not found; Linux keychain unavailable" unless response
           response
         end
 
