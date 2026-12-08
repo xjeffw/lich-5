@@ -1,0 +1,53 @@
+#########################
+### hunting-buddy: dire bears (Rocky Outcrop, NE of The Crossing, Zoluren)
+###   ;hunting-buddy bears      (or via ;training-manager / hunting_file_list)
+### combat-trainer is started with `bears`, so the combat settings below
+### are layered on top of Xaniste-setup.yaml during the hunt.
+#########################
+hunting_info:
+  - :zone:
+      # https://elanthipedia.play.net/Dire_Bear  120-170
+      - dire_bears
+      # Premium-only rooms on the ridge; searched only if dire_bears is full.
+      # Uncomment if the account has premium.
+      # - dire_bears_premie
+    args:
+      - bears
+    :duration: 15
+    stop_on:
+      - Targeted Magic
+      - Debilitation
+    # Leave early if we're carrying too much (bear pelts/bundles get heavy).
+    # 0 None .. 11; 6 = Burdened
+    stop_on_encumbrance: 6
+
+#########################
+### combat-trainer overrides for bears
+#########################
+stance_override: 100 82 0
+combat_spell_training:
+tk_ammo: razor
+cycle_armors:
+offensive_spells:
+  # Outdoors (the room shows "Obvious paths:") cast Burn; indoors cast Partial Displacement.
+  # Both are Targeted Magic, so only one passes must_be_true in any given room.
+  - skill: Targeted Magic
+    name: Burn
+    harmless: false
+    cast_only_to_train: false
+    abbrev: BURN
+    mana: 13
+    must_be_true: outside?
+  - skill: Targeted Magic
+    name: Partial Displacement
+    harmless: false
+    cast_only_to_train: false
+    abbrev: PD
+    mana: 12
+    must_be_true: "!outside?"
+  - skill: Debilitation
+    name: Dazzle
+    harmless: false
+    abbrev: DAZZLE
+    cast_only_to_train: false
+    mana: 9

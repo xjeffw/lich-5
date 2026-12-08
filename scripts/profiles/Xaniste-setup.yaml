@@ -1,0 +1,590 @@
+hometown: Crossing
+depart_on_death: true
+
+circlecheck_prettyprint: true
+
+default_stance: 100 82 0
+stance_override: 100 82 0
+priority_defense: Evasion
+gem_pouch_adjective: soft
+# Keep gem pouches open: base.yaml ties them off when they fill (default true).
+tie_gem_pouches: false
+# loot_bodies: true
+sell_loot_bundle: true
+sell_loot_pouch: true
+
+storage_containers:
+  - backpack
+
+# Healing herbs: ;herb-stock buys every Crossing healing herb into
+# remedy_container, and ;heal-remedy uses raw herbs (base-herbs.yaml)
+# instead of crafted remedies (base-remedies.yaml).
+herbs: true
+remedy_container: backpack
+
+have_telescope: true
+predict_event: false
+
+astrology_training:
+  # - ways
+  - observe
+  - rtr
+  - weather
+  - attunement
+  - observe
+  - weather
+  - attunement
+  - events
+
+picking_box_source: backpack
+lockpick_container: lockpick ring
+lockpick_type: stout
+use_lockpick_ring: true
+stop_pick_on_mindlock: true
+
+loot_subtractions:
+  # - arrow
+  # - arrows
+  - rock
+  - rocks
+loot_additions:
+  - coffer
+  - strongbox
+  - chest
+  - caddy
+  - trunk
+  - casket
+  - skippet
+  - crate
+  - box
+  - smooth rock
+  - smooth rocks
+  - nugget
+  - bar
+  - card
+
+sorter:
+  # width: 100
+  mute_old_inventory: true
+  sort_inv_command: false
+  sort_look_others: false
+  sort_look_items_command: true
+  ignore_categories: lootables|trash
+
+crafting_container: sack
+# forging_belt: grey sack
+# enchanting_belt: grey sack
+engineering_belt: grey sack
+# alchemy_belt: white sack
+
+magic_training_room: 729
+waggle_force_cambrinth: false
+cambrinth_invoke_exact_amount: true
+
+sigil_harvest_settings:
+
+crossing_training:
+  - Appraisal
+  - Astrology
+  - Attunement
+  - Athletics
+  - Engineering
+  # - Forging
+  - Locksmithing
+  - Outdoorsmanship
+  # - Stealth
+
+divination_bones_storage:
+  container: backpack
+  tied: false
+
+exp_timers:
+  Astrology: 360
+  Attunement: 180
+  # First Aid: 360
+  Locksmithing: 600
+
+moonblade: &moonblade
+  Moonblade:
+    recast_every: 360
+    cambrinth:
+      - 20
+    # moon: true
+    # cast: cast katamba
+shadowling: &shadowling
+  Shadowling:
+    abbrev: shadowling
+    # mana: 1
+    cambrinth:
+      - 15
+    after:
+      - message: invoke shadowling
+        matches: You gesture
+cv: &cv
+  Clear Vision:
+    refresh: 2
+    mana: 1
+    cambrinth:
+      - 25
+aus: &aus
+  Aura Sight:
+    refresh: 2
+    mana: 5
+    cambrinth:
+      - 22
+seer: &seer
+  Seer's Sense:
+    refresh: 2
+    mana: 15
+    cambrinth:
+      - 15
+col: &col
+  Cage of Light:
+    refresh: 2
+    # mana: 1
+    cambrinth:
+      - 6
+pg: &pg
+  Piercing Gaze:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 20
+dcipher: &dcipher
+  Destiny Cipher:
+    refresh: 2
+    mana: 50
+    # cambrinth:
+    #   - 20
+bc: &bc
+  Braun's Conjecture:
+    refresh: 2
+    # mana:
+    ritual: true
+    focus: cylindrical packet
+mt: &mt
+  Machinist's Touch:
+    refresh: 2
+    mana: 15
+    cambrinth:
+      - 10
+art: &art
+  Artificer's Eye:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 10
+
+waggle_sets:
+  default:
+    <<: *cv
+    <<: *aus
+    <<: *shadowling
+  prehunt_buffs:
+    <<: *cv
+    <<: *aus
+    <<: *seer
+    <<: *col
+    <<: *shadowling
+    # <<: *moonblade
+  perception:
+    <<: *cv
+  astrology:
+    <<: *dcipher
+    <<: *bc
+    <<: *aus
+    <<: *cv
+    <<: *pg
+  pick:
+    <<: *cv
+    <<: *mt
+  shape:
+    <<: *cv
+    <<: *mt
+  enchant:
+    <<: *cv
+    <<: *aus
+    <<: *art
+
+# magic_training: &magic_training
+#   Warding:
+#     abbrev: col
+#     symbiosis: false
+#     # mana: 1
+#     cambrinth:
+#       - 23
+#   Utility:
+#     abbrev: pg
+#     symbiosis: false
+#     # mana: 25
+#     cambrinth:
+#       - 18
+#   Augmentation:
+#     abbrev: mt
+#     symbiosis: false
+#     # mana: 1
+#     cambrinth:
+#       - 19
+
+magic_training: &magic_training
+  Warding:
+    abbrev: col
+    symbiosis: false
+    # mana: 1
+    cambrinth:
+      - 23
+  Utility:
+    abbrev: pg
+    symbiosis: true
+    # mana: 1
+    cambrinth:
+      - 1
+  Augmentation:
+    abbrev: cv
+    symbiosis: true
+    # mana: 1
+    cambrinth:
+      - 1
+
+# combat_spell_training: *magic_training
+
+use_harness_when_arcana_locked: true
+train_with_spells: true
+cambrinth: armband
+stored_cambrinth: false
+cambrinth_cap: 25
+prep_scaling_factor: 1.0
+
+# training-manager
+training_manager_hunting_priority: true
+training_manager_town_duration: 60
+training_manager_priority_skills:
+  - Targeted Magic
+  - Debilitation
+  - Evasion
+# Start a hunt as soon as any priority skill drops to this many mindstates
+priority_skills_lower_limit: 6
+favor_goal: 20
+favor_god: Hodierna
+repair_withdrawal_amount: 5000
+repair_timer: 21600 # Repair once every 6 hours
+repair_every: .inf # Infinite
+
+# Hunting files run by ;hunting-buddy with no args (and by ;training-manager).
+#   sprites -> Xaniste-sprites.yaml (river sprites, Segoltha River; fallback sewer thugs)
+#   bandits -> Xaniste-bandits.yaml (forest bandits, Pinemast Forest)
+#   bears -> Xaniste-bears.yaml (dire bears, Rocky Outcrop NE of Crossing)
+#   main  -> Xaniste-main.yaml  (thugs)
+hunting_file_list:
+  - sprites
+# hunting-buddy walks here and casts the prehunt_buffs waggle set before each hunt
+prehunt_buffing_room: 731
+# NOTE: do not add "bear" to ignored_npcs or the dire bear hunt will stall
+ignored_npcs:
+  - student
+  - leopard
+  - owl
+  - Taala
+  - foal
+  - watchsoul # Cleric spell
+  - appraiser # Dwarven appraiser
+  - shadowling
+  - Servant # Shadow Servant
+  - guard # Town guard
+  - zombie # necromancer pet
+  - lynx
+# hand_armor: chain gloves
+
+gear_sets:
+  standard:
+    # - target shield
+    - hunting leathers
+    - chain gloves
+    - chain balaclava
+  stealing:
+    - parry stick
+    - brass knuckles
+
+combat_trainer_target_increment: 8
+combat_trainer_action_count: 15
+# Keep TM/Debil spells going: prepare the next spell right after each cast, and
+# only attack while one is being prepared/targeted (waits out low mana).
+attack_only_while_casting: true
+# Used by a plain `;combat-trainer`. A hunting file (sprites, bandits, bears, main)
+# replaces this list with its own while hunting-buddy runs it.
+offensive_spells:
+  # Outdoors (the room shows "Obvious paths:") cast Burn; indoors cast Partial Displacement.
+  # Both are Targeted Magic, so only one passes must_be_true in any given room.
+  - skill: Targeted Magic
+    name: Burn
+    harmless: false
+    cast_only_to_train: false
+    abbrev: BURN
+    mana: 13
+    must_be_true: outside?
+  - skill: Targeted Magic
+    name: Partial Displacement
+    harmless: false
+    cast_only_to_train: false
+    abbrev: PD
+    mana: 12
+    must_be_true: "!outside?"
+  - skill: Debilitation
+    name: Dazzle
+    harmless: false
+    abbrev: DAZZLE
+    cast_only_to_train: false
+    mana: 9
+# Alternate the Targeted Magic spell (Burn or PD, whichever is ready) with Dazzle.
+# Without a cycle combat-trainer casts the skill with the lower mindstate, and on a
+# tie the lower rank (Debilitation), so Dazzle can be cast many times in a row.
+# Also applies to the hunting files, which set offensive_spells but no cycle.
+offensive_spell_cycle:
+  - Burn
+  - Partial Displacement
+  - Dazzle
+# dance_skill: Small Edged
+
+# aiming_trainables:
+#   - Staves
+#   - Small Edged
+#   - Small Blunt
+#   - Light Thrown
+
+stances:
+  Small Edged:
+    - Evasion
+    - Parry Ability
+  Large Edged:
+    - Evasion
+    - Parry Ability
+  Staves:
+    - Evasion
+    - Parry Ability
+
+buff_spells:
+  <<: *seer
+  <<: *col
+  <<: *aus
+  <<: *pg
+  # <<: *moonblade
+
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+lockpick_buffs:
+  spells:
+    <<: *cv
+    <<: *mt
+
+# cycle_armors:
+#   Brigandine:
+#   - scale greaves
+#   Plate Armor:
+#   - light greaves
+#   Chain Armor:
+#   - ring greaves
+#   Light Armor:
+#   - quilted pants
+#
+#-----------------------------------------------------------------------|
+#------------------------------------------------------------  Hunting   |
+training_abilities:
+  # Stealth: 45
+  # Analyze: 240
+  App Quick: 180
+  Astro: 360
+  Hunt: 240
+  PercMana: 300
+  Recall: 1800
+
+dont_stalk: true
+ambush: false
+use_stealth_attacks: false
+use_stealth_ranged: false
+
+use_weak_attacks: false
+using_light_crossbow: true
+stealth_attack_aimed_action: poach
+skip_last_kill: true
+
+# weapon_training:
+#   Small Edged: moonblade
+#   Staves: moonstaff
+#   Large Edged: moonblade
+
+weapon_training:
+  Small Edged: dueling iltesh
+  Staves: quarterstaff
+  Large Edged: falchion
+#   Bow: Nisha shortbow
+#   Crossbow: light crossbow
+#   Small Blunt: triple-weighted bola
+#   Light Thrown: triple-weighted bola
+
+# summoned_weapons:
+#   - name: Staves
+#   - name: Small Edged
+#   - name: Large Edged
+
+gear:
+  #---------------------------------------------------------------------|
+  #----------------------------------------------------  Weaponry Gear  |
+  - :adjective: dueling
+    :name: iltesh
+    :is_leather: false
+    :is_worn: false
+    :tie_to:
+
+  - :adjective:
+    :name: falchion
+    :is_leather: false
+    :is_worn: false
+    :tie_to:
+
+  - :adjective:
+    :name: quarterstaff
+    :is_leather: false
+    :is_worn: false
+    :tie_to:
+
+  - :adjective: Nisha
+    :name: shortbow
+    :is_leather: true
+    :is_worn: false
+
+  - :adjective: light
+    :name: crossbow
+    :is_leather: true
+    :is_worn: false
+
+  - :adjective: triple-weighted
+    :name: bola
+    :is_leather: false
+    :wield: true
+    :is_worn: false
+
+  - :adjective: throwing
+    :name: dagger
+    :is_leather: false
+    :is_worn: false
+
+  #---------------------------------------------------------------------|
+  #----------------------------------------------------  Brawling Gear  |
+  - :adjective: parry
+    :name: stick
+    :hinders_lockpicking: false
+    :is_leather: false
+    :is_worn: true
+    :swappable: false
+    :tie_to:
+
+  #---------------------------------------------------------------------|
+  #------------------------------------------------------  Shield Gear  |
+  - :adjective: target
+    :name: shield
+    :hinders_lockpicking: true
+    :is_leather: false
+    :is_worn: true
+    :swappable: false
+    :tie_to:
+
+  #---------------------------------------------------------------------|
+  #-------------------------------------------------------  Armor Gear  |
+  # some supple hunting leathers
+  - :adjective: hunting
+    :name: leathers
+    :hinders_lockpicking: true
+    :is_leather: true
+    :is_worn: true
+    :swappable: false
+    :tie_to:
+
+  - :adjective: chain
+    :name: balaclava
+    :hinders_lockpicking: true
+    :is_leather: false
+    :is_worn: true
+    :swappable: false
+    :tie_to:
+
+  - :adjective: chain
+    :name: gloves
+    :hinders_lockpicking: true
+    :is_leather: false
+    :is_worn: true
+    :swappable: false
+    :tie_to:
+
+###############
+# T2
+###############
+training_list:
+  # T2 runs the first entry whose skill (or any skill, for a list) is below
+  # `start`, then starts again from the top, so earlier entries win.
+  # Covers what ;training-manager did: the hunt (training_manager_priority_skills),
+  # every skill in crossing_training, favors (favor_goal) and crossing-repair.
+  - skill: Astrology
+    start: 12
+    scripts:
+      - go2 731
+      - astrology
+  # Hunt when Large Edged drops below start.
+  - skill: Large Edged
+    start: 12
+    scripts:
+      - checkfavors
+      - go2 731
+      - buff prehunt_buffs
+      - hunting-buddy sprites
+      - safe-room
+      - locksmithing
+      # Sell gems, coins and pouch after the boxes are picked.
+      - sell-loot
+      # Repairs only when repair_timer (6 hours) has passed.
+      - crossing-repair
+    # - restock
+  # Spell skills from the magic_training spell set (Cage of Light, Piercing Gaze,
+  # Clear Vision), cast in magic_training_room. Stops at
+  # magic_exp_training_max_threshold (32) or after 20 minutes.
+  - skill:
+      - Warding
+      - Utility
+      - Augmentation
+    start: 12
+    scripts:
+      - magic-training 20
+  - skill: Attunement
+    start: 10
+    scripts:
+      - attunement
+  - skill: Athletics
+    start: 10
+    scripts:
+      - athletics
+  - skill: Outdoorsmanship
+    start: 10
+    scripts:
+      - go2 851
+      - outdoorsmanship
+  - skill: Appraisal
+    start: 10
+    scripts:
+      - go2 851
+      - appraisal
+  # Daily trainer boxes and any live boxes; exp_timers spaces runs 10 minutes apart.
+  - skill: Locksmithing
+    start: 10
+    scripts:
+      - go2 851
+      - locksmithing
+      - sell-loot
+  # start 35 is above the 34 mindstate cap, so this always qualifies: it is the
+  # filler that runs when everything above is trained.
+  - skill: Engineering
+    start: 35
+    scripts:
+      - craft Engineering

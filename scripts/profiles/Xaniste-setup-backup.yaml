@@ -1,0 +1,293 @@
+hometown: Crossing
+depart_on_death: true
+
+repair_withdrawal_amount: 5000
+repair_timer: 21600 # Repair once every 6 hours
+repair_every: .inf # Infinite
+
+default_stance: 100 81 0
+priority_defense: Evasion
+stance_override: 100 81 0
+gem_pouch_adjective: suede
+
+have_telescope: true
+predict_event: false
+
+picking_box_source: backpack
+picking_box_storage: backpack
+lockpick_container: backpack
+use_lockpick_ring: true
+stop_pick_on_mindlock: true
+
+storage_containers:
+  - backpack
+
+loot_subtractions:
+  - arrow
+  - arrows
+  - rock
+  - rocks
+loot_additions:
+  - coffer
+  - strongbox
+  - chest
+  - caddy
+  - trunk
+  - casket
+  - skippet
+  - crate
+  - box
+  - smooth rock
+  - smooth rocks
+
+sorter:
+  sort_inv_command: false
+  sort_look_others: false
+  sort_look_items_command: true
+  ignore_categories: lootables|trash
+
+crafting_container: sack
+enchanting_belt: grey sack
+engineering_belt: grey sack
+alchemy_belt: white sack
+
+magic_training_room: 729
+waggle_force_cambrinth: false
+cambrinth_invoke_exact_amount: true
+
+sigil_harvest_settings:
+
+crossing_training:
+  - Astrology
+  - Locksmithing
+  - Augmentation
+  - Warding
+  - Utility
+  - Athletics
+  - Outdoorsmanship
+
+divination_bones_storage:
+  container: backpack
+  tied: false
+
+shadowling: &shadowling
+  Shadowling:
+    abbrev: shadowling
+    # mana: 1
+    cambrinth:
+      - 15
+    after:
+      - message: invoke shadowling
+        matches: You gesture
+cv: &cv
+  Clear Vision:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 20
+aus: &aus
+  Aura Sight:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 15
+seer: &seer
+  Seer's Sense:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 10
+col: &col
+  Cage of Light:
+    refresh: 2
+    # mana: 1
+    cambrinth:
+      - 2
+pg: &pg
+  Piercing Gaze:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 15
+dcipher: &dcipher
+  Destiny Cipher:
+    refresh: 2
+    mana: 10
+    cambrinth:
+      - 20
+bc: &bc
+  Braun's Conjecture:
+    refresh: 2
+    mana:
+mt: &mt
+  Machinist's Touch:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 10
+art: &art
+  Artificer's Eye:
+    refresh: 2
+    # mana: 10
+    cambrinth:
+      - 10
+
+waggle_sets:
+  default:
+    <<: *cv
+    <<: *aus
+    <<: *shadowling
+  prehunt_buffs:
+    <<: *cv
+    <<: *aus
+    <<: *seer
+    <<: *col
+    <<: *shadowling
+  perception:
+    <<: *cv
+  astrology:
+    <<: *dcipher
+    <<: *aus
+    <<: *cv
+    <<: *pg
+  pick:
+    <<: *cv
+    <<: *mt
+  shape:
+    <<: *cv
+    <<: *mt
+  enchant:
+    <<: *cv
+    <<: *aus
+    <<: *art
+
+magic_training: &magic_training
+  Warding:
+    abbrev: col
+    symbiosis: false
+    # mana: 1
+    cambrinth:
+      - 3
+  Utility:
+    abbrev: pg
+    symbiosis: false
+    # mana: 1
+    cambrinth:
+      - 24
+  Augmentation:
+    abbrev: mt
+    symbiosis: false
+    # mana: 1
+    cambrinth:
+      - 8
+
+# combat_spell_training: *magic_training
+
+use_harness_when_arcana_locked: true
+train_with_spells: true
+cambrinth: armband
+stored_cambrinth: false
+cambrinth_cap: 38
+
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+  - Targeted Magic
+  - Evasion
+hunting_file_list:
+  - setup
+ignored_npcs:
+  - student
+  - leopard
+  - owl
+  - Taala
+  - foal
+  - watchsoul # Cleric spell
+  - appraiser # Dwarven appraiser
+  - shadowling
+  - Servant # Shadow Servant
+  - guard # Town guard
+  - zombie # necromancer pet
+  - lynx
+gear_sets:
+  standard:
+    - target shield
+    - hunting leathers
+  stealing:
+    - parry stick
+    - brass knuckles
+
+# summoned_weapons:
+#   - name: Staves
+#   - name: Small Edged
+#   - name: Large Edged
+
+# weapon_training:
+#   Small Edged: moonblade
+#   Staves: moonstaff
+#   Large Edged: moonblade
+
+weapon_training:
+  Small Edged: sword
+  # Staves: moonstaff
+  Large Edged: broadsword
+
+# stances:
+#   Small Edged:
+#     - Evasion
+#     - Parry Ability
+#   Large Edged:
+#     - Evasion
+#     - Parry Ability
+#   Staves:
+#     - Evasion
+#     - Parry Ability
+
+buff_spells:
+  <<: *seer
+  <<: *col
+  <<: *aus
+  # Moonblade:
+  #   recast_every: 360
+  #   cambrinth:
+  #     - 10
+
+offensive_spells:
+  - skill: Targeted Magic
+    name: Burn
+    harmless: false
+    cast_only_to_train: false
+    abbrev: BURN
+    mana: 9
+  - skill: Debilitation
+    name: Dazzle
+    harmless: false
+    abbrev: DAZZLE
+    cast_only_to_train: true
+    mana: 2
+
+training_abilities:
+  Hunt: 180
+  PercMana: 240
+  # Stealth: 45
+  App Quick: 120
+  # Astro: 300
+  Analyze: 180
+  Recall: 1800
+
+dont_stalk: true
+ambush: false
+use_stealth_attacks: false
+use_stealth_ranged: false
+stealth_attack_aimed_action: poach
+skip_last_kill: true
+
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+lockpick_buffs:
+  spells:
+    <<: *cv
+    <<: *mt

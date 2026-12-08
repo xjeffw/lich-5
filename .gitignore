@@ -5,6 +5,7 @@ dist/
 logs/
 maps/
 temp/
+scripts/*.lic
 
 # --- Runtime data / scripts (root only; symlink-safe on *nix) ---
 # On *nix these are symlinks (files, not dirs). A single root-anchored, slash-less
