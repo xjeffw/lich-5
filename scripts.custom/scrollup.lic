@@ -1,0 +1,56 @@
+=begin
+  Casts spells from scrolls kept in your harness.
+
+  Runs ;cast-scroll for each spell in turn, which rummages in your harness for a scroll with the
+  spell, invokes and casts it, and puts the scroll back. Waits out the cast roundtime between
+  spells.
+
+  Usage: ;scrollup <spell>[,<spell>...]
+  Example: ;scrollup 202,303,313,319,503,507,509,601,606,618,911,913,1204
+
+          game: Gemstone
+          tags: scroll, spells, buff
+       version: 1.0.0
+=end
+
+module ScrollUp
+  CONTAINER = "harness"
+
+  def self.usage
+    respond <<~USAGE
+      Usage: ;scrollup <spell>[,<spell>...]
+
+      Casts each spell from a scroll in your #{CONTAINER}, in order, using ;cast-scroll.
+      Example: ;scrollup 202,303,313,319,503,507,509,601,606,618,911,913,1204
+    USAGE
+  end
+
+  def self.parse_spells(args)
+    nums = args.join(" ").split(/[\s,]+/).reject(&:empty?)
+    return nil if nums.empty? || nums.any? { |num| num !~ /^\d+$/ }
+    nums
+  end
+
+  def self.main(args)
+    spells = parse_spells(args)
+    unless spells
+      usage
+      exit
+    end
+
+    # Rummaging needs a free hand.
+    stashed = GameObj.right_hand.id && GameObj.left_hand.id
+    empty_hand if stashed
+    before_dying { fill_hand if stashed }
+
+    spells.each do |num|
+      waitrt?
+      waitcastrt?
+      Script.run("cast-scroll", "#{CONTAINER} #{num}")
+    end
+    waitcastrt?
+  end
+end
+
+# Running only as the scrollup script lets ;e load refresh the methods without side effects.
+ScrollUp.main(Script.current.vars[1..]) if Script.current.name == "scrollup"
