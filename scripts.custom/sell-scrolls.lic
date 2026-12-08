@@ -10,8 +10,34 @@ module SellScrolls
   SPELL_LINE = /^ +\((\d+)\) (.*)$/
   READ_START = /you see|focus on|You read/i
 
+  def self.xml_escape(text)
+    text.to_s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
+  end
+
+  # Script-prefixed status message, escaped so it is safe on any frontend.
+  def self.say(message)
+    _respond xml_escape("[#{Script.current.name}: #{message}]")
+  end
+
+  # Monospaced block of lines, escaped so it is safe on any frontend.
+  # Blank lines are sent as a single space: some frontends end the block at an
+  # empty line and drop everything after it.
+  def self.mono(lines)
+    body = Array(lines).map { |l| l.to_s.strip.empty? ? " " : xml_escape(l) }.join("\r\n")
+    _respond "<output class=\"mono\"/>\r\n#{body}\r\n<output class=\"\"/>"
+  end
+
   def self.usage
-    echo "Usage: ;sell-scrolls <container> <keep-count>"
+    mono <<~USAGE.lines.map(&:chomp)
+      Reads every scroll in a container, scores each by its spells, keeps the
+      highest-scoring scrolls and sells the rest (asks for confirmation first).
+
+        <container>   name of a container you are carrying (e.g. dark bag, my cloak)
+        <keep-count>  number of highest-scoring scrolls to keep; all others are sold
+
+      Usage:
+        ;sell-scrolls <container> <keep-count>
+    USAGE
   end
 
   def self.find_container(name)
@@ -23,8 +49,8 @@ module SellScrolls
     }
   end
 
-  # Gets, reads, and returns a scroll; returns { num => { name:, count: } }
-  def self.read_scroll(scroll, container)
+  # Reads a scroll in place (by id); returns { num => { name:, count: } }
+  def self.read_scroll(scroll)
     spells = {}
     started = false
     done = false
@@ -48,7 +74,6 @@ module SellScrolls
     })
 
     begin
-      fput "get ##{scroll.id}"
       fput "read ##{scroll.id}"
       deadline = Time.now + 5
       sleep 0.1 until done || Time.now > deadline
@@ -56,7 +81,6 @@ module SellScrolls
       DownstreamHook.remove(hook_name)
     end
 
-    fput "put ##{scroll.id} in ##{container.id}"
     spells
   end
 
@@ -68,16 +92,14 @@ module SellScrolls
 
   # Waits for ";send y" (continue) or ";send n" (abort), as go2 does for room selection.
   def self.confirm?
-    respond
-    respond "type ;send y to continue (or ;send n to cancel)"
-    respond
+    mono ["", "type ;send y to continue (or ;send n to cancel)", ""]
     clear
     line = nil
     line = get until line.strip =~ /^[yn]$/i
     if line.strip =~ /^y$/i
       true
     else
-      echo "Cancelled; nothing sold."
+      say "Cancelled; nothing sold."
       false
     end
   end
@@ -90,7 +112,7 @@ module SellScrolls
 
   def self.run(args)
     args = args.compact
-    if args.length < 2 || args.last !~ /^\d+$/
+    if args.length < 2 || args.last !~ /^\d+$/ || args.any? { |a| a =~ /^(help|-h|--help)$/i }
       usage
       return
     end
@@ -100,23 +122,23 @@ module SellScrolls
 
     container = find_container(container_name)
     unless container
-      echo "Could not find container '#{container_name}'."
+      say "Could not find container '#{container_name}'."
       return
     end
 
     if GameObj.right_hand.id && GameObj.left_hand.id
-      echo "Both hands are full. Empty a hand and try again."
+      say "Both hands are full. Empty a hand and try again."
       return
     end
 
     scrolls = (container.contents || []).select { |obj| obj.type.to_s.split(",").include?("scroll") }
     if scrolls.empty?
-      echo "No scrolls found in #{container.name}."
+      say "No scrolls found in #{container.name}."
       return
     end
 
     scored = scrolls.map { |scroll|
-      spells = read_scroll(scroll, container)
+      spells = read_scroll(scroll)
       { scroll: scroll, score: ReadScrolls.scroll_value(spells), spells: spells }
     }
     scored.sort_by! { |s| -s[:score] }
@@ -124,7 +146,7 @@ module SellScrolls
     keep = scored.first(keep_count)
     sell = scored.drop(keep_count)
 
-    output = ['<output class="mono" />']
+    output = []
     output << format("%-6s %7s  %-12s %s", "Action", "Score", "Id", "Scroll")
     output << "-" * 60
     scored.each_with_index do |s, i|
@@ -134,11 +156,10 @@ module SellScrolls
     output << ""
     output << "Keeping #{keep.length} scrolls (score #{score_range(keep)})"
     output << "Selling #{sell.length} scrolls (score #{score_range(sell)})"
-    output << '<output class="" />'
-    _respond output.join("\n")
+    mono output
 
     if sell.empty?
-      echo "Nothing to sell."
+      say "Nothing to sell."
       return
     end
 
@@ -146,7 +167,7 @@ module SellScrolls
 
     sell.each { |s| sell_scroll(s[:scroll]) }
 
-    echo "Kept #{keep.length} scrolls, sold #{sell.length} scrolls."
+    say "Kept #{keep.length} scrolls, sold #{sell.length} scrolls."
   end
 end
 

@@ -2,6 +2,10 @@
   teleport.lic: Manages teleportation book entries.
   Hides the raw book output and parses it into a clean list of destinations.
 
+  The book has several pages, and destinations are numbered per page: the list and
+  ';teleport <number>' use the page the book is open to. Use 'turn book' to go to the next
+  page and 'flip book' to go back a page.
+
   author: Gemini
   game: Gemstone
   tags: travel, teleport
@@ -95,6 +99,7 @@ def list_destinations
     end
     respond ""
     respond "Run ';teleport number' to open rift."
+    respond "Destinations are for the open page: 'turn book' for the next page, 'flip book' for the previous."
   end
 end
 
@@ -146,6 +151,10 @@ def print_teleport_usage
                 ;teleport                 - List destinations
                 ;teleport <number>        - Teleport to destination
                 ;teleport <number> warp   - Teleport and go through rift
+
+              Destinations are numbered per page of the book, and these commands
+              use the page it is open to. Use 'turn book' to go to the next page
+              and 'flip book' to go back a page.
             USAGE
 end
 

@@ -279,6 +279,40 @@ def count_supplies(container_name)
   counts
 end
 
+# Orders quantity of the shop's item_number, buys it, and stores it in container. Several items
+# arrive in a package that gets emptied into package_container. A single item arrives loose in
+# hand, matched by item_pattern, and gets put in container. Exits if the purchase cannot be
+# stored, so a loose item never stays in hand and blocks the next purchase.
+def purchase(item_number, quantity, item_pattern, container, package_container: container)
+  return if quantity <= 0
+
+  fputwait "order #{quantity} of #{item_number}"
+  res = dothistimeout "buy", 5, /Here's your purchase|free hand|afford|enough (?:silver|money)/
+  waitrt?
+  sleep 0.2
+
+  hands = [GameObj.right_hand, GameObj.left_hand].select { |obj| obj && obj.id }
+  package = hands.find { |obj| obj.noun == "package" }
+  item = hands.find { |obj| obj.name =~ item_pattern }
+
+  if package
+    fputwait "open my package"
+    fputwait "empty my package into my #{package_container}"
+    fputwait "drop package"
+  elsif item
+    dothistimeout "put ##{item.id} in my #{container}", 3, /^You (?:put|place)|won't fit|^I could not find/
+    sleep 0.2
+    if [GameObj.right_hand, GameObj.left_hand].any? { |obj| obj && obj.id == item.id }
+      echo "Error: Could not put the #{item.name} in your #{container}."
+      exit
+    end
+  else
+    echo "Error: Buying #{quantity} of item #{item_number} gave no package or #{item_pattern.source}" \
+      " in hand. Shop said: #{res.inspect}"
+    exit
+  end
+end
+
 def stock_supplies
   unless have_container?("dark bag")
     echo "Error: Could not find dark bag!"
@@ -303,21 +337,8 @@ def stock_supplies
   fputwait "withdraw 60000"
   Script.run("go2", "alchemist")
 
-  if need_ink > 0
-    fputwait "order #{need_ink} of 36"
-    fputwait "buy"
-    fputwait "open my package"
-    fputwait "empty my package into my dark bag"
-    fputwait "drop package"
-  end
-
-  if need_cup > 0
-    fputwait "order #{need_cup} of 37"
-    fputwait "buy"
-    fputwait "open my package"
-    fputwait "empty my package into my dark bag"
-    fputwait "drop package"
-  end
+  purchase(36, need_ink, /\bink\b/i, "dark bag")
+  purchase(37, need_cup, /\bcup\b/i, "dark bag")
 end
 
 def stock(rune_type)
@@ -360,15 +381,8 @@ def stock(rune_type)
   end
 
   if need_runes > 0
-    fputwait "order #{need_runes} of #{item_number}"
-    fputwait "buy"
-    if [GameObj.right_hand, GameObj.left_hand].any? { |obj| obj.noun == "package" }
-      fputwait "open my package"
-      fputwait "empty my package into my other pack"
-      fputwait "drop package"
-    elsif [GameObj.right_hand, GameObj.left_hand].any? { |obj| obj.noun == "runestone" }
-      fputwait "put my runestone in my pack"
-    end
+    # While the package is in hand, "my pack" can name the package, hence "other pack".
+    purchase(item_number, need_runes, /\brunestone\b/i, "pack", package_container: "other pack")
   else
     echo "No runes needed for #{rune_key} (have #{rune_count})."
   end
