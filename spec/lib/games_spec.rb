@@ -1346,7 +1346,7 @@ RSpec.describe Lich::GameBase::Game do
         # Prevent background sync thread from leaking into other specs.
         # Lich::Util::Update may not be loaded in this spec context, so
         # stub_const ensures the module and method exist for the stub.
-        sync_stub = Module.new { def self.sync_all_repos; end }
+        sync_stub = Module.new { def self.sync_all_repos(**); end }
         stub_const('Lich::Util::Update', sync_stub)
         # stub_const alone doesn't stop the leak: handle_autostart spawns a
         # real Thread, which can still be mid-flight (or not yet scheduled)
@@ -1358,6 +1358,23 @@ RSpec.describe Lich::GameBase::Game do
 
         described_class.send(:handle_autostart)
         expect(described_class.autostarted?).to be true
+      end
+
+      it 'runs the repo sync as the login sync, which skips sync_on_login: false repos' do
+        stub_const('LICH_VERSION', '5.0.0')
+        stub_const('RECOMMENDED_RUBY', '3.0.0')
+        allow(Lich).to receive(:core_updated_with_lich_version).and_return('5.0.0')
+        allow(Script).to receive(:exists?).and_return(false) if defined?(Script)
+        allow(XMLData).to receive(:name).and_return('Testchar')
+        # See the example above: a stub module, and the thread run inline.
+        sync_stub = Module.new { def self.sync_all_repos(**); end }
+        stub_const('Lich::Util::Update', sync_stub)
+        allow(sync_stub).to receive(:sync_all_repos)
+        allow(Thread).to receive(:new) { |&block| block.call; nil }
+
+        described_class.send(:handle_autostart)
+
+        expect(sync_stub).to have_received(:sync_all_repos).with(login: true)
       end
     end
   end

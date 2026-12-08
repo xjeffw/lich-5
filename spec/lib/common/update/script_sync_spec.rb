@@ -253,6 +253,70 @@ RSpec.describe Lich::Util::Update::ScriptSync do
     end
   end
 
+  describe '#sync_all_repos with sync_on_login: false' do
+    def repo(api_url, **extra)
+      { api_url: api_url, raw_base_url: 'https://raw.example.com', tracking_mode: :all,
+        script_pattern: /^[^\/]+\.lic$/, game_filter: nil, subdirs: {} }.merge(extra)
+    end
+
+    before do
+      stub_const('Lich::Util::Update::SCRIPT_REPOS', {
+        'manual' => repo('https://api.example.com/manual', sync_on_login: false),
+        'auto'   => repo('https://api.example.com/auto')
+      })
+      allow(Lich::Util::Update::CustomRepos).to receive(:all).and_return({})
+      allow(client).to receive(:fetch_github_json).and_return({ 'tree' => [] })
+    end
+
+    it 'skips that repo in the login sync and syncs the rest' do
+      sync.sync_all_repos(login: true)
+
+      expect(client).not_to have_received(:fetch_github_json).with('https://api.example.com/manual')
+      expect(client).to have_received(:fetch_github_json).with('https://api.example.com/auto')
+    end
+
+    it 'still syncs that repo when a sync of every repo is requested' do
+      sync.sync_all_repos
+
+      expect(client).to have_received(:fetch_github_json).with('https://api.example.com/manual')
+      expect(client).to have_received(:fetch_github_json).with('https://api.example.com/auto')
+    end
+
+    it 'still syncs that repo when it is synced on its own' do
+      sync.sync_repo('manual')
+
+      expect(client).to have_received(:fetch_github_json).with('https://api.example.com/manual')
+    end
+
+    it 'still syncs custom repos at login' do
+      allow(Lich::Util::Update::CustomRepos).to receive(:all).and_return({ 'me/repo' => { 'branch' => 'main' } })
+      allow(Lich::Util::Update::CustomRepos).to receive(:build_config)
+        .with('me/repo', anything).and_return(repo('https://api.example.com/me-repo', custom: true, dest_dir: tmpdir))
+
+      sync.sync_all_repos(login: true)
+
+      expect(client).to have_received(:fetch_github_json).with('https://api.example.com/me-repo')
+    end
+  end
+
+  describe 'the built-in dr-scripts repo' do
+    it 'is configured not to sync at login' do
+      expect(Lich::Util::Update::SCRIPT_REPOS['dr-scripts'][:sync_on_login]).to be(false)
+    end
+
+    it 'is the only built-in repo the login sync skips' do
+      allow(Lich::Util::Update::CustomRepos).to receive(:all).and_return({})
+      allow(sync).to receive(:sync_repo).and_return(nil)
+
+      sync.sync_all_repos(login: true)
+
+      expect(sync).not_to have_received(:sync_repo).with('dr-scripts', anything)
+      (Lich::Util::Update::SCRIPT_REPOS.keys - ['dr-scripts']).each do |key|
+        expect(sync).to have_received(:sync_repo).with(key, after_synced_repo: false)
+      end
+    end
+  end
+
   describe '#sync_repo skips files whose SHA matches local' do
     it 'does not re-download files that are already current' do
       existing_content = "# already installed\n"

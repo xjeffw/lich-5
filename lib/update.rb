@@ -43,11 +43,17 @@ module Lich
       GITHUB_REPO = 'elanthia-online/lich-5'
 
       # Script repository registry
+      #
+      # A repo with sync_on_login: false is left alone by the sync Lich runs
+      # at login and is synced only on request (--sync, --sync=<repo>).
       SCRIPT_REPOS = {
         'dr-scripts' => {
           display_name: 'DR Scripts',
           api_url: 'https://api.github.com/repos/elanthia-online/dr-scripts/git/trees/main?recursive=1',
           raw_base_url: 'https://raw.githubusercontent.com/elanthia-online/dr-scripts/main',
+          # dr-scripts is installed from a local fork; an upstream sync at
+          # login would overwrite its changes.
+          sync_on_login: false,
           tracking_mode: :all,
           script_pattern: /^[^\/]+\.lic$/,
           game_filter: /^DR/,
@@ -179,9 +185,11 @@ module Lich
 
       # Syncs all script repositories for current game.
       #
+      # @param login [Boolean] this is the sync Lich runs at login, which
+      #   skips repos configured with sync_on_login: false (default: false)
       # @return [void]
-      def self.sync_all_repos
-        return if script_sync.sync_all_repos == :github_unavailable
+      def self.sync_all_repos(login: false)
+        return if script_sync.sync_all_repos(login: login) == :github_unavailable
 
         gem_packages_manager.sync_all
       end
@@ -263,7 +271,8 @@ module Lich
     #{$clean_lich_char}lich5-update --branch=elanthia-online/repo:branch_name
                                               Update to a branch of another elanthia-online repo
 
-    *NOTE* Script repos sync automatically on login for both DR and GS.
+    *NOTE* Script repos sync automatically on login for both DR and GS, except dr-scripts,
+           which syncs only with --sync or --sync=dr-scripts.
     "
       end
 

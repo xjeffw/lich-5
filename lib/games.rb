@@ -1043,7 +1043,8 @@ module Lich
             Lich::Util::Update.update_core_data_and_scripts
           end
 
-          # Sync script repositories on login for both DR and GS.
+          # Sync script repositories on login for both DR and GS, except those
+          # configured with sync_on_login: false (see Update::SCRIPT_REPOS).
           # MUST run in a background thread -- sync_all_repos makes HTTP calls
           # that block the game thread, preventing process_xml_data from setting
           # XMLData.name. If Vars is accessed before XMLData.name is set, it
@@ -1057,7 +1058,7 @@ module Lich
 
               sleep 0.05
             end
-            Lich::Util::Update.sync_all_repos if !XMLData.name.nil? && !XMLData.name.empty?
+            Lich::Util::Update.sync_all_repos(login: true) if !XMLData.name.nil? && !XMLData.name.empty?
           rescue StandardError => e
             Lich.log "repo_sync(login): #{e.class}: #{e.message}"
           end

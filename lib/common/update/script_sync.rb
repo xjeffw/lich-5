@@ -25,11 +25,16 @@ module Lich
         # Stops at the first GitHub-wide failure: the remaining repos would
         # fail the same way, and one message is enough.
         #
+        # @param login [Boolean] this is the sync Lich runs at login, which
+        #   skips built-in repos configured with sync_on_login: false
+        #   (default: false)
         # @return [Symbol, nil] :github_unavailable when the sync stopped on a
         #   GitHub-wide failure, else nil
-        def sync_all_repos
+        def sync_all_repos(login: false)
           synced = false
-          (SCRIPT_REPOS.keys + CustomRepos.all.keys).each do |repo_key|
+          repo_keys = SCRIPT_REPOS.keys + CustomRepos.all.keys
+          repo_keys = repo_keys.reject { |key| SCRIPT_REPOS.dig(key, :sync_on_login) == false } if login
+          repo_keys.each do |repo_key|
             result = sync_repo(repo_key, after_synced_repo: synced)
             return :github_unavailable if result == :github_unavailable
 
