@@ -267,13 +267,19 @@ listen: true # listen to classes while crafting (Scholarship)
 training_list:
   # T2 runs the first entry whose skill (or any skill, for a list) is below
   # `start`, then starts again from the top, so earlier entries win.
-  # Trading comes first, above every other skill: t2 keeps running work orders
-  # until Trading reaches 32/34, and only then trains anything else. Each knitting
-  # or remedy work order turned in teaches a Trader Trading (and Outfitting/Alchemy).
-  - skill: Trading
-    start: 32
+  # Work orders come first: each knitting or remedy order turned in teaches a Trader
+  # Trading as well as Outfitting/Alchemy. Each craft has its own entry, gated on its
+  # own skill, so t2 stops taking orders for a craft once it reaches 25/34 and moves
+  # on (to the other craft, then everything else) until it drains below 25 again.
+  # workorders only checks craft_max_mindstate (31) after taking an order, so the
+  # gate has to be here.
+  - skill: Outfitting
+    start: 25
     scripts:
       - workorders tailoring
+  - skill: Alchemy
+    start: 25
+    scripts:
       - workorders remedies
   # Hunt rats; then heal if hurt and sell loot (coins to the bank, bundles/gems sold).
   - skill: Small Edged
@@ -286,16 +292,6 @@ training_list:
     start: 10
     scripts:
       - appraisal
-  # Knitting work orders from Milline (Outfitting Society); also teach Trading.
-  - skill: Outfitting
-    start: 10
-    scripts:
-      - workorders tailoring
-  # Remedy work orders from Lanshado (Alchemy Society); also teach Trading.
-  - skill: Alchemy
-    start: 10
-    scripts:
-      - workorders remedies
   # Swims the Arthe Dale swimming hole below 50 ranks, then climbs in Crossing.
   - skill: Athletics
     start: 10
