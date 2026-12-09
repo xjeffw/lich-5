@@ -6,7 +6,7 @@
 #   Hard requirements: Trading, Appraisal (lores)
 #   Lores: Trading, Appraisal, Alchemy, Outfitting (Tailoring), Tactics/Scholarship
 #   Armor: Shield Usage (target shield), Light Armor (rugged leather), Chain Armor (chain shirt)
-#   Weapon: Small Edged (wide-bladed dagger)
+#   Weapons: Small Edged (wide-bladed dagger), Large Edged (stout broadsword)
 #   Survivals: Athletics, Outdoorsmanship, Evasion, Perception, Skinning
 #   Magic: apprenticeship spells (Burden, Ease Burden, Manifest Force, Strange Arrow) plus,
 #     from the Negotiants in the guild vault, Trabe Chalice (TRC, Warding), Fluoresce
@@ -92,6 +92,7 @@ hunting_info:
     :duration: 20
     stop_on:
       - Small Edged
+      - Large Edged
       - Shield Usage
       - Light Armor
       - Evasion
@@ -104,9 +105,10 @@ hunting_info:
 default_stance: 100 40 40
 stance_override: 100 40 40
 
+# combat-trainer switches weapons as each skill gains mindstates. No Brawling.
 weapon_training:
   Small Edged: wide-bladed dagger
-  Brawling: ''
+  Large Edged: stout broadsword
 dance_skill: Small Edged
 
 training_abilities:
@@ -115,6 +117,9 @@ training_abilities:
   Hunt: 120 # Perception
   PercMana: 180 # Attunement
   Recall: 600 # Scholarship
+  # HIDE, then STALK the target and stop (dont_stalk: false), while Stealth is under
+  # combat_training_abilities_target (32). The next attack comes out of hiding.
+  Stealth: 60
 
 # For a skill, combat-trainer casts the first ready spell in this list, so Fluoresce
 # comes before Burden, which takes over when Fluoresce is out of starlight.
@@ -161,6 +166,11 @@ skinning:
 gear:
   - :adjective: wide-bladed
     :name: dagger
+    :hinders_lockpicking: false
+    :is_worn: false
+  # "a heavy edged melee-ranged weapon", trains Large Edged (Milgrym's Weapons)
+  - :adjective: stout
+    :name: broadsword
     :hinders_lockpicking: false
     :is_worn: false
   # A metal target shield, ADJUSTed to be worn on the left arm. Slung over the
@@ -287,8 +297,11 @@ training_list:
     start: 25
     scripts:
       - workorders remedies
-  # Hunt rats; then heal if hurt and sell loot (coins to the bank, bundles/gems sold).
-  - skill: Small Edged
+  # Hunt rats when either weapon skill is low; then heal if hurt and sell loot
+  # (coins to the bank, bundles/gems sold).
+  - skill:
+      - Small Edged
+      - Large Edged
     start: 12
     scripts:
       - hunting-buddy
