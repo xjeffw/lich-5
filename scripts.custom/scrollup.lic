@@ -5,12 +5,18 @@
   spell, invokes and casts it, and puts the scroll back. Waits out the cast roundtime between
   spells.
 
-  Usage: ;scrollup <spell>[,<spell>...]
+  Each character can save a default spell list with set-default and cast it with default.
+
+  Usage:
+    ;scrollup <spell>[,<spell>...]
+    ;scrollup set-default <spell>[,<spell>...]
+    ;scrollup default
+    ;scrollup [help]
   Example: ;scrollup 202,303,313,319,503,507,509,601,606,618,911,913,1204
 
           game: Gemstone
           tags: scroll, spells, buff
-       version: 1.0.0
+       version: 1.1.0
 =end
 
 module ScrollUp
@@ -18,10 +24,16 @@ module ScrollUp
 
   def self.usage
     respond <<~USAGE
-      Usage: ;scrollup <spell>[,<spell>...]
+      Usage:
+        ;scrollup <spell>[,<spell>...]               cast these spells
+        ;scrollup set-default <spell>[,<spell>...]   save this character's default spell list
+        ;scrollup default                            cast this character's default spell list
+        ;scrollup [help]                             show this help
 
       Casts each spell from a scroll in your #{CONTAINER}, in order, using ;cast-scroll.
       Example: ;scrollup 202,303,313,319,503,507,509,601,606,618,911,913,1204
+
+      Default for #{XMLData.name}: #{saved_default || "(none)"}
     USAGE
   end
 
@@ -31,13 +43,31 @@ module ScrollUp
     nums
   end
 
-  def self.main(args)
+  # The default is stored as a comma-separated string in this script's per-character settings.
+  def self.saved_default
+    value = CharSettings["default"]
+    value.to_s.empty? ? nil : value.to_s
+  end
+
+  def self.set_default(args)
     spells = parse_spells(args)
     unless spells
       usage
       exit
     end
+    CharSettings["default"] = spells.join(",")
+    respond "[scrollup] Default for #{XMLData.name} set to: #{spells.join(",")}"
+  end
 
+  def self.default_spells
+    unless (list = saved_default)
+      respond "[scrollup] No default for #{XMLData.name}. Set one with ;scrollup set-default <spell>[,<spell>...]"
+      exit
+    end
+    parse_spells([list])
+  end
+
+  def self.cast_spells(spells)
     # Rummaging needs a free hand.
     stashed = GameObj.right_hand.id && GameObj.left_hand.id
     empty_hand if stashed
@@ -50,7 +80,26 @@ module ScrollUp
     end
     waitcastrt?
   end
+
+  def self.main(args)
+    case args.first&.downcase
+    when nil, "help"
+      usage
+    when "set-default"
+      set_default(args[1..])
+    when "default"
+      cast_spells(default_spells)
+    else
+      spells = parse_spells(args)
+      unless spells
+        usage
+        exit
+      end
+      cast_spells(spells)
+    end
+  end
 end
 
 # Running only as the scrollup script lets ;e load refresh the methods without side effects.
-ScrollUp.main(Script.current.vars[1..]) if Script.current.name == "scrollup"
+# With no arguments vars is empty, and [][1..] is nil.
+ScrollUp.main(Script.current.vars[1..] || []) if Script.current.name == "scrollup"
