@@ -5,7 +5,7 @@
 # Trader circle requirements: https://elanthipedia.play.net/Trader#Circle_Requirements
 #   Hard requirements: Trading, Appraisal (lores)
 #   Lores: Trading, Appraisal, Alchemy, Outfitting (Tailoring), Tactics/Scholarship
-#   Armor: Shield Usage (target shield), Light Armor (rugged leather)
+#   Armor: Shield Usage (target shield), Light Armor (rugged leather), Chain Armor (chain shirt)
 #   Weapon: Small Edged (wide-bladed dagger)
 #   Survivals: Athletics, Outdoorsmanship, Evasion, Perception, Skinning
 #   Magic: apprenticeship spells (Burden, Ease Burden, Manifest Force, Strange Arrow) plus,
@@ -98,16 +98,11 @@ hunting_info:
 # Next step up once Small Edged/Evasion are ~30+: goblins (17-42) out the west gate,
 # which also drop boxes and sellable loot.
 
-default_stance: 100 0 80 # Evasion / Parry / Shield
-stances:
-  Small Edged:
-    - Evasion
-    - Shield Usage
-    - Parry Ability
-  Brawling:
-    - Evasion
-    - Shield Usage
-    - Parry Ability
+# Fixed stance, in STANCE SET order <evasion> <parry> <shield>: Evasion 100%,
+# Parry 40%, Shield 40% (180 points). stance_override keeps combat-trainer from
+# re-balancing it, so per-weapon `stances:` lists would be ignored.
+default_stance: 100 40 40
+stance_override: 100 40 40
 
 weapon_training:
   Small Edged: wide-bladed dagger
@@ -168,6 +163,9 @@ gear:
     :name: dagger
     :hinders_lockpicking: false
     :is_worn: false
+  # A metal target shield, ADJUSTed to be worn on the left arm. Slung over the
+  # shoulder (how it is first worn) it does not block, so Shield Usage never trains;
+  # combat-trainer keeps the left hand free, so the shield can't be held instead.
   - :adjective: target
     :name: shield
     :hinders_lockpicking: true
@@ -181,9 +179,17 @@ gear:
     :name: gloves
     :hinders_lockpicking: true
     :is_worn: true
+  # a metal chain shirt (Chain Armor; arms, chest, abdomen, back). It replaces the
+  # novice patched rawhide workcoat, which is armor on the same areas and is kept
+  # in the backpack.
+  - :adjective: chain
+    :name: shirt
+    :hinders_lockpicking: false
+    :is_worn: true
 
 gear_sets: # worn items that show up in INV COMBAT
   standard:
+    - chain shirt
     - target shield
     - rugged cowl
     - rugged gloves
