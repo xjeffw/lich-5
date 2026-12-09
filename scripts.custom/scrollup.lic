@@ -1,36 +1,51 @@
 =begin
-  Casts spells from scrolls kept in your harness.
+  Casts spells from scrolls kept in your harness, or infuses those scrolls with mana.
 
   Runs ;cast-scroll for each spell in turn, which rummages in your harness for a scroll with the
   spell, invokes and casts it, and puts the scroll back. Waits out the cast roundtime between
   spells.
 
+  With infuse, rummages in your harness for a scroll with each spell, links to it with Scroll
+  Infusion (714), and infuses it through a chalcedony runestone from your dark bag until the mana
+  dissipates, waiting for mana as needed. Each scroll is infused once even if it has several of
+  the spells.
+
   Each character can save a default spell list with set-default and cast it with default.
 
   Usage:
     ;scrollup <spell>[,<spell>...]
-    ;scrollup set-default <spell>[,<spell>...]
     ;scrollup default
+    ;scrollup infuse <spell>[,<spell>...]
+    ;scrollup infuse default
+    ;scrollup set-default <spell>[,<spell>...]
     ;scrollup [help]
   Example: ;scrollup 202,303,313,319,503,507,509,601,606,618,911,913,1204
 
           game: Gemstone
-          tags: scroll, spells, buff
-       version: 1.1.0
+          tags: scroll, spells, buff, infusion
+       version: 1.2.0
 =end
 
 module ScrollUp
   CONTAINER = "harness"
+  RUNESTONE_CONTAINER = "dark bag"
+  RUNESTONE = "chalcedony runestone"
+  # Mana to have before each infusion.
+  INFUSE_MANA = 25
 
   def self.usage
     respond <<~USAGE
       Usage:
         ;scrollup <spell>[,<spell>...]               cast these spells
-        ;scrollup set-default <spell>[,<spell>...]   save this character's default spell list
         ;scrollup default                            cast this character's default spell list
+        ;scrollup infuse <spell>[,<spell>...]        infuse the scrolls with these spells
+        ;scrollup infuse default                     infuse the scrolls with the default spells
+        ;scrollup set-default <spell>[,<spell>...]   save this character's default spell list
         ;scrollup [help]                             show this help
 
       Casts each spell from a scroll in your #{CONTAINER}, in order, using ;cast-scroll.
+      Infuse links to each scroll with 714 and infuses it through a #{RUNESTONE} from your
+      #{RUNESTONE_CONTAINER} until it is full.
       Example: ;scrollup 202,303,313,319,503,507,509,601,606,618,911,913,1204
 
       Default for #{XMLData.name}: #{saved_default || "(none)"}
@@ -41,6 +56,18 @@ module ScrollUp
     nums = args.join(" ").split(/[\s,]+/).reject(&:empty?)
     return nil if nums.empty? || nums.any? { |num| num !~ /^\d+$/ }
     nums
+  end
+
+  # The spells args name: a spell list, or "default" for this character's default list. Shows
+  # usage and exits if args are neither.
+  def self.requested_spells(args)
+    return default_spells if args.length == 1 && args.first.downcase == "default"
+    spells = parse_spells(args)
+    unless spells
+      usage
+      exit
+    end
+    spells
   end
 
   # The default is stored as a comma-separated string in this script's per-character settings.
@@ -81,21 +108,141 @@ module ScrollUp
     waitcastrt?
   end
 
+  def self.held?(obj)
+    obj && [GameObj.right_hand.id, GameObj.left_hand.id].include?(obj.id)
+  end
+
+  # Puts obj in container unless it already left your hands. Returns whether it did.
+  def self.put_away(obj, container)
+    return true unless held?(obj)
+    waitrt?
+    dothistimeout "put ##{obj.id} in my #{container}", 3, /^You (?:put|place|slip|tuck)|won't fit|^I could not find/
+    sleep 0.2
+    if held?(obj)
+      echo "Could not put the #{obj.name} in your #{container}."
+      return false
+    end
+    true
+  end
+
+  def self.wait_for_mana(amount)
+    return if checkmana >= amount
+    echo "Waiting for #{amount} mana..."
+    wait_until { checkmana >= amount }
+  end
+
+  # The hand item other than the runestone, once the game shows it in hand.
+  def self.wait_for_scroll
+    20.times do
+      scroll = [GameObj.right_hand, GameObj.left_hand].find { |obj| obj.id && obj.id != @runestone.id }
+      return scroll if scroll
+      sleep 0.1
+    end
+    nil
+  end
+
+  def self.get_runestone
+    dothistimeout "get my #{RUNESTONE} from my #{RUNESTONE_CONTAINER}", 3, /^You (?:get|remove)|^Get what\?|^I could not find/
+    sleep 0.2
+    @runestone = [GameObj.right_hand, GameObj.left_hand].find { |obj| obj.name =~ /#{RUNESTONE}/i }
+    return if @runestone
+    echo "No #{RUNESTONE} in your #{RUNESTONE_CONTAINER}."
+    exit
+  end
+
+  # Rummages in the harness for a scroll with spell num. Returns the scroll, or nil if none.
+  def self.rummage(num)
+    waitrt?
+    res = dothistimeout "rummage in my #{CONTAINER} for spell #{num}", 5,
+                        /and remove|can't seem to locate|What spell are you looking for|hands are full|^I could not find/
+    unless res =~ /and remove/
+      echo case res
+           when /can't seem to locate/ then "No scroll with spell #{num} in your #{CONTAINER}."
+           when /What spell are you looking for/ then "There is no spell #{num}."
+           else "Could not rummage for spell #{num}: #{res.inspect}"
+           end
+      return nil
+    end
+    @scroll = wait_for_scroll
+    echo "Rummaged for spell #{num} but no scroll showed up in hand." unless @scroll
+    @scroll
+  end
+
+  # Links to the scroll with Scroll Infusion (714).
+  def self.link(scroll)
+    wait_for_mana(Spell[714].mana_cost)
+    waitcastrt?
+    Spell[714].cast(scroll)
+    waitcastrt?
+  end
+
+  # Infuses the scroll until the mana dissipates. A response other than an infusion relinks
+  # with 714 and tries again once, then gives up on the scroll.
+  def self.infuse_scroll(scroll)
+    link(scroll)
+    infusions = 0
+    retried = false
+    loop do
+      wait_for_mana(INFUSE_MANA)
+      waitcastrt?
+      res = dothistimeout "infuse ##{scroll.id}", 5,
+                          /infusion of mana leaps|mana dissipates|link|^You (?:don't|do not|can't|cannot|must|need)|^What were you|^I could not find/
+      if res =~ /mana dissipates/
+        echo "The #{scroll.name} is full after #{infusions} infusion(s)."
+        return
+      elsif res =~ /infusion of mana leaps/
+        infusions += 1
+        retried = false
+      elsif retried
+        echo "Giving up on the #{scroll.name} after #{infusions} infusion(s). Game said: #{res.inspect}"
+        return
+      else
+        retried = true
+        link(scroll)
+      end
+    end
+  end
+
+  def self.infuse_spells(spells)
+    # The module outlives the script, so clear what an earlier run held.
+    @scroll = @runestone = nil
+    # The runestone and the scroll each take a hand.
+    stashed = GameObj.right_hand.id || GameObj.left_hand.id
+    empty_hands if stashed
+    before_dying do
+      put_away(@scroll, CONTAINER)
+      put_away(@runestone, RUNESTONE_CONTAINER)
+      fill_hands if stashed
+    end
+
+    get_runestone
+    infused = []
+    spells.each do |num|
+      next unless (scroll = rummage(num))
+
+      if infused.include?(scroll.id)
+        echo "Already infused the #{scroll.name} with spell #{num}."
+      else
+        echo "Infusing the #{scroll.name} with spell #{num}..."
+        infuse_scroll(scroll)
+        infused << scroll.id
+      end
+      exit unless put_away(scroll, CONTAINER)
+      @scroll = nil
+    end
+    waitcastrt?
+  end
+
   def self.main(args)
     case args.first&.downcase
     when nil, "help"
       usage
     when "set-default"
       set_default(args[1..])
-    when "default"
-      cast_spells(default_spells)
+    when "infuse"
+      infuse_spells(requested_spells(args[1..]))
     else
-      spells = parse_spells(args)
-      unless spells
-        usage
-        exit
-      end
-      cast_spells(spells)
+      cast_spells(requested_spells(args))
     end
   end
 end
