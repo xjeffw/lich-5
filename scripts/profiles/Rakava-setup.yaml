@@ -10,7 +10,7 @@
 #   Survivals: Athletics, Outdoorsmanship, Evasion, Perception, Skinning
 #   Magic: apprenticeship spells (Burden, Ease Burden, Manifest Force, Strange Arrow) plus,
 #     from the Negotiants in the guild vault, Trabe Chalice (TRC, Warding), Fluoresce
-#     (Debilitation) and Noumena (NOU, Utility; outdoors only).
+#     (Debilitation), Noumena (NOU, Utility; outdoors only) and Finesse (FIN, Augmentation).
 #     TRC and Fluoresce need starlight, a bright moon or Starlight Aura, so the
 #     apprenticeship spells stay as fallbacks for the same skills.
 hometown: Crossing
@@ -67,8 +67,9 @@ waggle_sets:
 # ;magic-training (t2) casts these until each skill reaches
 # magic_exp_training_max_threshold (32) or the time limit passes.
 training_spells:
+  # Finesse (Trading/Appraisal buff), from the Negotiants.
   Augmentation:
-    abbrev: EASE
+    abbrev: FIN
     mana: 1
   # MAF, not TRC: magic-training does not check starlight, and TRC fails by day
   # once the Starlight Aura is empty.
@@ -157,8 +158,15 @@ skinning:
   skin: true
   arrange_all: false
   arrange_count: 0
-  # Without a bundling rope (Falken's Tannery) skins are dropped after skinning.
+  # Skins go into the worn lumpy bundle, which holds at most 200. Skins that
+  # don't fit are dropped, so sell-loot sells the bundle after every hunt.
+  # Falken hands the rope back, and hunting-buddy gets a free one if it's lost.
   tie_bundle: false
+
+# sell-loot runs after hunting-buddy in t2. Rakava carries no gem pouch, so
+# skip the pouch: left on, sell-loot exits before selling the bundle.
+sell_loot_pouch: false
+sell_loot_bundle: true
 
 #-----------------------------------------------------------------------|
 #--------------------------------------------------------------  Gear  |
