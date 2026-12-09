@@ -1,0 +1,199 @@
+=begin
+  Makes sure your weapon is in your right hand, buying the cheapest one from the town's weaponshop
+  if you have none.
+
+  The weapon is set per character by its noun, in the ensure_weapon_noun variable:
+    ;vars set ensure_weapon_noun=runestaff
+
+  Gets the weapon with GET MY <noun> unless it is already in your right hand. If that leaves no
+  weapon in your right hand, goes to the bank, withdraws 20000 silvers, goes to the weaponshop,
+  prices each catalog item with the noun, buys the cheapest, makes it your ready weapon, deposits
+  your silvers with ;deposit and goes to town.
+
+  Usage:
+    ;ensure-weapon          use this character's ensure_weapon_noun
+    ;ensure-weapon <noun>   use this noun instead
+    ;ensure-weapon help
+
+          game: Gemstone
+          tags: weapon, merchant
+       version: 1.0.0
+=end
+
+module EnsureWeapon
+  VAR = "ensure_weapon_noun"
+  WITHDRAW = 20_000
+
+  def self.usage
+    respond <<~USAGE
+      Usage:
+        ;ensure-weapon          use this character's #{VAR}
+        ;ensure-weapon <noun>   use this noun instead
+        ;ensure-weapon help     show this help
+
+      Gets your weapon into your right hand, or buys the cheapest one from the weaponshop.
+      Set the weapon for this character with: ;vars set #{VAR}=<noun>
+
+      #{VAR} for #{XMLData.name}: #{Vars[VAR] || "(none)"}
+    USAGE
+  end
+
+  def self.noun_of?(obj, noun)
+    obj.noun.to_s.casecmp?(noun)
+  end
+
+  def self.in_right_hand?(noun)
+    noun_of?(GameObj.right_hand, noun)
+  end
+
+  def self.held?(noun)
+    noun_of?(GameObj.right_hand, noun) || noun_of?(GameObj.left_hand, noun)
+  end
+
+  # Waits up to seconds for the block to be true. Returns whether it became true.
+  def self.wait_for(seconds)
+    deadline = Time.now + seconds
+    until yield
+      return false if Time.now > deadline
+      sleep 0.1
+    end
+    true
+  end
+
+  # Stows the left hand item if both hands are full, so the weapon has a hand to go to.
+  def self.free_a_hand
+    return unless GameObj.right_hand.id && GameObj.left_hand.id
+    waitrt?
+    fput "stow left"
+    wait_for(3) { GameObj.left_hand.id.nil? }
+  end
+
+  # Gets the weapon into your right hand if you have one. Returns whether it is there.
+  def self.wield(noun)
+    return true if in_right_hand?(noun)
+    unless held?(noun)
+      free_a_hand
+      waitrt?
+      fput "get my #{noun}"
+      wait_for(3) { held?(noun) }
+    end
+    if noun_of?(GameObj.left_hand, noun)
+      fput "swap"
+      wait_for(3) { in_right_hand?(noun) }
+    end
+    in_right_hand?(noun)
+  end
+
+  # Reads game lines until one matches pattern. Returns the lines, or nil after seconds.
+  def self.read_until(pattern, seconds)
+    lines = []
+    deadline = Time.now + seconds
+    while Time.now < deadline
+      if (line = get?)
+        lines << line
+        return lines if line =~ pattern
+      else
+        sleep 0.1
+      end
+    end
+    nil
+  end
+
+  # The merchant's catalog items named with the noun, as [number, name] pairs. The catalog lists
+  # items in two columns: "  29. a silver-inlaid carmiln runestaff   30. a faenor-set ...".
+  def self.catalog_items(noun)
+    clear
+    put "order"
+    lines = read_until(/ORDER HELP/, 10) or return []
+    lines.flat_map { |line| line.scan(/(\d+)\.\s+(.+?)(?=\s{2,}\d+\.|\s*$)/) }
+         .select { |_num, name| name =~ /\b#{Regexp.escape(noun)}$/i }
+  end
+
+  # Orders catalog item num, which makes it the item BUY buys. Returns its price in silvers, or
+  # nil if the merchant gave none. The merchant haggles anew on each order, so the price can
+  # change from one order to the next.
+  def self.order(num)
+    waitrt?
+    clear
+    put "order #{num}"
+    lines = read_until(/BUY this item/, 5) or return nil
+    lines.join(" ")[/([\d,]+) silvers/, 1]&.delete(",")&.to_i
+  end
+
+  # Buys the cheapest catalog item with the noun. Returns whether it ended up in hand.
+  def self.buy(noun)
+    items = catalog_items(noun)
+    if items.empty?
+      echo "The merchant here sells no #{noun}."
+      return false
+    end
+    priced = items.filter_map do |num, name|
+      price = order(num)
+      echo "#{num}. #{name}: #{price ? "#{price} silvers" : "no price"}"
+      [num, name, price] if price
+    end
+    if priced.empty?
+      echo "Could not get a price for any #{noun}."
+      return false
+    end
+
+    num, name, = priced.min_by { |_num, _name, price| price }
+    # Order it again so BUY buys it, and take the price it now asks.
+    price = order(num)
+    silver = Lich::Gemstone::Currency.silver(refresh: true)
+    if price.nil? || (silver && silver < price)
+      echo "Cannot buy #{name}: it costs #{price || "?"} silvers and you have #{silver}."
+      return false
+    end
+
+    echo "Buying #{name} (item #{num}) for #{price} silvers."
+    free_a_hand
+    waitrt?
+    fput "buy"
+    unless wait_for(5) { held?(noun) }
+      echo "Bought #{name}, but no #{noun} showed up in hand."
+      return false
+    end
+    true
+  end
+
+  def self.main(args)
+    if args.first&.downcase == "help"
+      usage
+      return
+    end
+    noun = args.first || Vars[VAR].to_s.strip
+    if noun.empty?
+      echo "No weapon set for #{XMLData.name}. Set one with ;vars set #{VAR}=<noun>"
+      exit
+    end
+
+    if wield(noun)
+      echo "Your #{GameObj.right_hand.name} is in your right hand."
+      return
+    end
+
+    echo "You have no #{noun}. Buying one..."
+    Script.run("go2", "bank")
+    waitrt?
+    fput "withdraw #{WITHDRAW} silv"
+    Script.run("go2", "weaponshop")
+    bought = buy(noun) && wield(noun)
+    if bought
+      waitrt?
+      fput "ready weapon my #{noun}"
+    end
+    Script.run("deposit")
+    Script.run("go2", "town")
+
+    if bought
+      echo "Your #{GameObj.right_hand.name} is in your right hand."
+    else
+      echo "Could not get a #{noun}."
+    end
+  end
+end
+
+# Running only as the ensure-weapon script lets ;e load refresh the methods without side effects.
+# With no arguments vars is empty, and [][1..] is nil.
+EnsureWeapon.main(Script.current.vars[1..] || []) if Script.current.name == "ensure-weapon"
