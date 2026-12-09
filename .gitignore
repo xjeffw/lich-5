@@ -6,7 +6,7 @@ logs/
 maps/
 temp/
 scripts/*.lic
-profiles/
+/profiles/
 
 # --- Runtime data / scripts (root only; symlink-safe on *nix) ---
 # On *nix these are symlinks (files, not dirs). A single root-anchored, slash-less
