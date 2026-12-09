@@ -1,4 +1,4 @@
-# Rakava - Human Trader, Circle 1, hometown Crossing.
+# Rakava - Human Trader, Circle 2, hometown Crossing.
 # Based on profiles/Samples/SampleTrader-setup.yaml, Samples/Trader/Azad-setup.yaml (t2)
 # and Xaniste-setup.yaml. Start the training loop with ;t2
 #
@@ -8,9 +8,11 @@
 #   Armor: Shield Usage (target shield), Light Armor (rugged leather)
 #   Weapon: Small Edged (wide-bladed dagger)
 #   Survivals: Athletics, Outdoorsmanship, Evasion, Perception, Skinning
-#   Magic: apprenticeship spells only (Burden, Ease Burden, Manifest Force, Strange Arrow).
-#     The one free spell slot is unused; Noumena (NOU, Utility, from the Negotiants in
-#     the guild vault) is the usual first Trader spell and would open Utility training.
+#   Magic: apprenticeship spells (Burden, Ease Burden, Manifest Force, Strange Arrow) plus,
+#     from the Negotiants in the guild vault, Trabe Chalice (TRC, Warding), Fluoresce
+#     (Debilitation) and Noumena (NOU, Utility; outdoors only).
+#     TRC and Fluoresce need starlight, a bright moon or Starlight Aura, so the
+#     apprenticeship spells stay as fallbacks for the same skills.
 hometown: Crossing
 
 #-----------------------------------------------------------------------|
@@ -30,12 +32,27 @@ waggle_force_cambrinth: false
 combat_trainer_buffs_force_cambrinth: false
 use_harness_when_arcana_locked: false
 prep_scaling_factor: 1.0
+# Trader starlight management in combat-trainer: PERCEIVE AURA every N seconds.
+# base.yaml leaves this empty, and combat-trainer compares it with 0 for every Trader.
+aura_frequency: 300
 
+# starlight_threshold: combat-trainer skips a spell whose threshold is above the
+# perceived aura level. When the game says there is not enough starlight, it drops
+# every buff/offensive spell whose threshold is above -1 for the rest of the run, and
+# it fails on a spell with no threshold at all. So spells that need no starlight are
+# marked -1.
 maf: &maf
   Manifest Force:
     abbrev: MAF
     recast: 1
     mana: 1
+    starlight_threshold: -1
+trc: &trc
+  Trabe Chalice:
+    abbrev: TRC
+    recast: 1
+    mana: 1
+    starlight_threshold: 0
 ease: &ease
   Ease Burden:
     abbrev: EASE
@@ -53,12 +70,15 @@ training_spells:
   Augmentation:
     abbrev: EASE
     mana: 1
+  # MAF, not TRC: magic-training does not check starlight, and TRC fails by day
+  # once the Starlight Aura is empty.
   Warding:
     abbrev: MAF
     mana: 1
-  # Utility: (after learning Noumena)
-  #   abbrev: NOU
-  #   mana: 1
+  # magic_training_room (Hodierna Way) is outdoors, which Noumena requires.
+  Utility:
+    abbrev: NOU
+    mana: 1
 
 #-----------------------------------------------------------------------|
 #------------------------------------------------------------  Combat  |
@@ -101,6 +121,8 @@ training_abilities:
   PercMana: 180 # Attunement
   Recall: 600 # Scholarship
 
+# For a skill, combat-trainer casts the first ready spell in this list, so Fluoresce
+# comes before Burden, which takes over when Fluoresce is out of starlight.
 offensive_spells:
   - skill: Targeted Magic
     name: Strange Arrow
@@ -108,15 +130,28 @@ offensive_spells:
     harmless: false
     cast_only_to_train: true
     mana: 1
+    starlight_threshold: -1
+  # Area effect: marks the weak spots of everything in melee with you (damage enhancer).
+  - skill: Debilitation
+    name: Fluoresce
+    abbrev: FLUORESCE
+    harmless: true
+    cast_only_to_train: true
+    mana: 1
+    starlight_threshold: 0
   - skill: Debilitation
     name: Burden
     abbrev: BURDEN
     harmless: true
     cast_only_to_train: true
     mana: 1
+    starlight_threshold: -1
 
+# Trabe Chalice: slice/puncture damage reduction, 1 ward slot for Traders. Recasting
+# extends its duration but does not repair the barrier.
 buff_spells:
   <<: *maf
+  <<: *trc
 
 skinning:
   skin: true
@@ -163,7 +198,9 @@ appraisal_training:
   - gear # appraise the items under gear:
 
 # ;task-forage runs forage tasks from the Crossing task giver for Trading.
-# never_wait: exit at a task cooldown instead of waiting; exp_timers.Trading spaces runs.
+# Not in the t2 list for now: with low Outdoorsmanship it fails to forage the items
+# (berries, branches) and cancels the task, so it taught no Trading.
+# never_wait: exit at a task cooldown instead of waiting.
 task_forage_settings:
   container: backpack
   task_boosts: false
@@ -174,8 +211,8 @@ task_forage_settings:
   debug: false
 
 # Seconds between t2 runs of a skill's block, even when the skill is still low.
-exp_timers:
-  Trading: 600
+# No Trading timer: it would hold the top-priority Trading block back for that long.
+exp_timers: {}
 
 #-----------------------------------------------------------------------|
 #----------------------------------------------------------  Crafting  |
@@ -230,11 +267,14 @@ listen: true # listen to classes while crafting (Scholarship)
 training_list:
   # T2 runs the first entry whose skill (or any skill, for a list) is below
   # `start`, then starts again from the top, so earlier entries win.
-  # Trading: Crossing forage tasks (also trains Outdoorsmanship/Perception).
+  # Trading comes first, above every other skill: t2 keeps running work orders
+  # until Trading reaches 32/34, and only then trains anything else. Each knitting
+  # or remedy work order turned in teaches a Trader Trading (and Outfitting/Alchemy).
   - skill: Trading
-    start: 12
+    start: 32
     scripts:
-      - task-forage
+      - workorders tailoring
+      - workorders remedies
   # Hunt rats; then heal if hurt and sell loot (coins to the bank, bundles/gems sold).
   - skill: Small Edged
     start: 12
@@ -272,6 +312,7 @@ training_list:
   - skill:
       - Augmentation
       - Warding
+      - Utility
     start: 10
     scripts:
       - magic-training 15
