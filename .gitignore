@@ -5,14 +5,19 @@ dist/
 logs/
 maps/
 temp/
-scripts/*.lic
 /profiles/
 
 # --- Runtime data / scripts (root only; symlink-safe on *nix) ---
 # On *nix these are symlinks (files, not dirs). A single root-anchored, slash-less
 # rule ignores each whether it resolves to a directory or a symlinked file, and
 # (being anchored) never matches nested dirs such as .github/scripts.
+#
+# scripts/ is filled at runtime: Lich's login sync (core scripts), jinx and ;repository
+# downloads, *.bak backups, Arcana's dr-scripts install and helper script, and Arcana's links
+# into xjeffw/lich-config (scripts/custom on GemStone, scripts/profiles/<Name>-*.yaml on DR).
+# scripts.base/ holds the core scripts Arcana seeds into scripts/ before the first login.
 /data
+/scripts
 
 # --- Local tooling / config ---
 jinxp
